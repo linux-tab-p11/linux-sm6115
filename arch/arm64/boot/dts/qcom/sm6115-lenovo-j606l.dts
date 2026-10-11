@@ -29,6 +29,18 @@
 		constant-charge-current-max-microamp = <1500000>;
 	};
 
+	/* External 5 V boost for VBUS when the USB-C port is a source */
+	usb_vbus: regulator-usb-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&usb_vbus_en>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		pinctrl-0 = <&vol_up_n>, <&hall_int_n>;
 
@@ -106,10 +118,15 @@
 	status = "okay";
 };
 
-&pmi632_vbus {
-	regulator-min-microamp = <500000>;
-	regulator-max-microamp = <1000000>;
-	status = "okay";
+/* Dual role, switched by the USB-C port controller */
+&usb_dwc3 {
+	usb-role-switch;
+	dr_mode = "otg";
+	role-switch-default-mode = "peripheral";
+};
+
+&usb_dwc3_hs {
+	remote-endpoint = <&usb_con_hs>;
 };
 
 &qupv3_id_0 {
@@ -128,16 +145,29 @@
 		interrupts-extended = <&tlmm 97 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&fusb302_int>;
 		pinctrl-names = "default";
-		vbus-supply = <&pmi632_vbus>;
+		vbus-supply = <&usb_vbus>;
 
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
-			power-role = "sink";
-			data-role = "device";
+			power-role = "dual";
+			try-power-role = "sink";
+			data-role = "dual";
 			self-powered;
-			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM |
+							 PDO_FIXED_DUAL_ROLE |
+							 PDO_FIXED_DATA_SWAP)>;
+			/* External boost; the vendor kernel does not use the PMI632 one */
+			source-pdos = <PDO_FIXED(5000, 1000, PDO_FIXED_USB_COMM |
+							   PDO_FIXED_DUAL_ROLE |
+							   PDO_FIXED_DATA_SWAP)>;
 			op-sink-microwatt = <15000000>;
+
+			port {
+				usb_con_hs: endpoint {
+					remote-endpoint = <&usb_dwc3_hs>;
+				};
+			};
 		};
 	};
 
@@ -236,6 +266,14 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+
+	usb_vbus_en: usb-vbus-en-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
 	};
 
 	fusb302_int: fusb302-int-state {
