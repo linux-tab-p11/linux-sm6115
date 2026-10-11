@@ -35,6 +35,50 @@
 		alert-high-temp-charge-voltage-microvolt = <4200000>;
 	};
 
+	sound {
+		compatible = "lenovo,j606l-sndcard";
+		model = "Lenovo-TB-J606L";
+
+		pinctrl-0 = <&lpi_tdm1_active>;
+		pinctrl-names = "default";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Speakers";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_TDM_RX_0>;
+				dai-tdm-slot-num = <4>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-rx-mask = <1 1 1 1>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&speaker_amp0>, <&speaker_amp1>,
+					    <&speaker_amp2>, <&speaker_amp3>;
+			};
+		};
+	};
+
 	/* External 5 V boost for VBUS when the USB-C port is a source */
 	usb_vbus: regulator-usb-vbus {
 		compatible = "regulator-fixed";
@@ -135,6 +179,44 @@
 	remote-endpoint = <&usb_con_hs>;
 };
 
+/* Primary TDM, as configured by the vendor kernel */
+&q6afedai {
+	dai@24 {
+		reg = <PRIMARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <0>;
+		qcom,tdm-data-align = <0>;
+	};
+};
+
+&lpass_tlmm {
+	lpi_tdm1_active: lpi-tdm1-active-state {
+		clk-pins {
+			pins = "gpio6";
+			function = "i2s1_clk";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio7";
+			function = "i2s1_ws";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data-pins {
+			pins = "gpio8", "gpio9";
+			function = "i2s1_data";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+};
+
 &qupv3_id_0 {
 	status = "okay";
 };
@@ -175,6 +257,43 @@
 				};
 			};
 		};
+	};
+
+	/* Speaker amplifiers, on primary TDM slots 0-3 */
+	speaker_amp0: audio-codec@34 {
+		compatible = "awinic,aw88258";
+		reg = <0x34>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		awinic,audio-channel = <0>;
+		sound-name-prefix = "Speaker 0";
+		#sound-dai-cells = <0>;
+	};
+
+	speaker_amp1: audio-codec@35 {
+		compatible = "awinic,aw88258";
+		reg = <0x35>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		awinic,audio-channel = <1>;
+		sound-name-prefix = "Speaker 1";
+		#sound-dai-cells = <0>;
+	};
+
+	speaker_amp2: audio-codec@36 {
+		compatible = "awinic,aw88258";
+		reg = <0x36>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		awinic,audio-channel = <2>;
+		sound-name-prefix = "Speaker 2";
+		#sound-dai-cells = <0>;
+	};
+
+	speaker_amp3: audio-codec@37 {
+		compatible = "awinic,aw88258";
+		reg = <0x37>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		awinic,audio-channel = <3>;
+		sound-name-prefix = "Speaker 3";
+		#sound-dai-cells = <0>;
 	};
 
 	/* Fuel gauge in the battery pack */
