@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/backlight/sgmicro,sgm37604a.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SG Micro SGM37604A backlight
+
+maintainers:
+  - Daniele Baracchi <daniele.baracchi@gmail.com>
+
+description:
+  The SG Micro SGM37604A is an inductive boost white LED driver with four
+  current sinks, controlled over I2C.
+
+allOf:
+  - $ref: common.yaml#
+
+properties:
+  compatible:
+    const: sgmicro,sgm37604a
+
+  reg:
+    maxItems: 1
+
+  enable-gpios:
+    description: GPIO connected to the HWEN pin.
+    maxItems: 1
+
+  default-brightness:
+    maximum: 4095
+
+  max-brightness:
+    maximum: 4095
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        backlight@36 {
+            compatible = "sgmicro,sgm37604a";
+            reg = <0x36>;
+            enable-gpios = <&pmi632_gpios 6 GPIO_ACTIVE_HIGH>;
+            max-brightness = <3447>;
+        };
+    };
