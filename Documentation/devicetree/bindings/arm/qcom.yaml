@@ -1033,6 +1033,7 @@ properties:
       - items:
           - enum:
               - fxtec,pro1x
+              - lenovo,j606l
           - const: qcom,sm6115
 
       - items:
