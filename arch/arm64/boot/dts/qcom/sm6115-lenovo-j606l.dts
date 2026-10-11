@@ -4,6 +4,7 @@
  */
 
 #include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/usb/pd.h>
 #include "sm6115p-lenovo-j606f.dts"
 #include "pmi632.dtsi"
 
@@ -73,6 +74,8 @@
 
 &pmi632_charger {
 	monitored-battery = <&battery>;
+	/* For the input current advertised on the USB-C port */
+	power-supplies = <&fusb302>;
 	status = "okay";
 };
 
@@ -103,6 +106,12 @@
 	status = "okay";
 };
 
+&pmi632_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <1000000>;
+	status = "okay";
+};
+
 &qupv3_id_0 {
 	status = "okay";
 };
@@ -111,6 +120,26 @@
 &i2c0 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	/* USB-C port controller; the Type-C block of the PMI632 is unused */
+	fusb302: typec-portc@22 {
+		compatible = "fcs,fusb302";
+		reg = <0x22>;
+		interrupts-extended = <&tlmm 97 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&fusb302_int>;
+		pinctrl-names = "default";
+		vbus-supply = <&pmi632_vbus>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			power-role = "sink";
+			data-role = "device";
+			self-powered;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+			op-sink-microwatt = <15000000>;
+		};
+	};
 
 	/* Fuel gauge in the battery pack */
 	fuel-gauge@55 {
@@ -204,6 +233,13 @@
 &tlmm {
 	hall_int_n: hall-int-n-state {
 		pins = "gpio36";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	fusb302_int: fusb302-int-state {
+		pins = "gpio97";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
