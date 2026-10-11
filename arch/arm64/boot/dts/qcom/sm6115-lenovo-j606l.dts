@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
  * Lenovo Tab P11 LTE (TB-J606L), Himax HX83102E panel variant.
- * First boot test: the J606F board with the J606L SoC ID, and the display
- * left to the bootloader framebuffer until the panel is supported.
  */
 
 #include <dt-bindings/arm/qcom,ids.h>
@@ -32,17 +30,30 @@
 	};
 };
 
-/*
- * Keep the display as the bootloader left it, for the framebuffer: the
- * display clock controller reconfigures its PLL when it probes.
- */
-&dispcc {
-	status = "disabled";
-};
+/* A Himax HX83102E TDDI panel instead of the NT36523W of the J606F */
+/delete-node/ &panel;
 
-/* The NT36523W panel of the J606F is not the one on this unit */
-&mdss {
-	status = "disabled";
+&mdss_dsi0 {
+	panel: panel@0 {
+		compatible = "lenovo,j606l-boe-hx83102e", "himax,hx83102";
+		reg = <0>;
+
+		enable-gpios = <&tlmm 82 GPIO_ACTIVE_HIGH>;
+		pp1800-supply = <&pm6125_l9>;
+		avdd-supply = <&lcd_bias_pos>;
+		avee-supply = <&lcd_bias_neg>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&mdss_dsi_active>;
+
+		rotation = <180>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
 };
 
 /* Firmware from the modem partition, in its split .mdt format */
@@ -86,6 +97,32 @@
 &i2c1 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	/*
+	 * SGM37604A backlight driver at 0x36: left as the bootloader set it
+	 * up (brightness from the PWM output of the panel) until supported.
+	 */
+
+	regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
+
+		lcd_bias_pos: outp {
+			regulator-name = "lcd-bias-pos";
+			regulator-min-microvolt = <5700000>;
+			regulator-max-microvolt = <5700000>;
+			enable-gpios = <&tlmm 111 GPIO_ACTIVE_HIGH>;
+			regulator-active-discharge = <1>;
+		};
+
+		lcd_bias_neg: outn {
+			regulator-name = "lcd-bias-neg";
+			regulator-min-microvolt = <5700000>;
+			regulator-max-microvolt = <5700000>;
+			enable-gpios = <&tlmm 44 GPIO_ACTIVE_HIGH>;
+			regulator-active-discharge = <1>;
+		};
+	};
 
 	keyboard@61 {
 		compatible = "hid-over-i2c";
