@@ -141,11 +141,44 @@
 	};
 };
 
+&spi2 {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "himax,hx83102e";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		spi-cpol;
+		spi-cpha;
+
+		interrupts-extended = <&tlmm 86 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&ts_int>;
+		pinctrl-names = "default";
+
+		touchscreen-size-x = <1200>;
+		touchscreen-size-y = <2000>;
+		touchscreen-x-mm = <143>;
+		touchscreen-y-mm = <235>;
+		/* The panel is mounted upside down, the touchscreen is not */
+		touchscreen-inverted-x;
+		touchscreen-inverted-y;
+		panel = <&panel>;
+	};
+};
+
 &tlmm {
 	hall_int_n: hall-int-n-state {
 		pins = "gpio36";
 		function = "gpio";
 		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	ts_int: ts-int-state {
+		pins = "gpio86";
+		function = "gpio";
+		drive-strength = <8>;
 		bias-pull-up;
 	};
 
