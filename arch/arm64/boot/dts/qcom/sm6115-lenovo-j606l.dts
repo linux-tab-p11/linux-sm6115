@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Lenovo Tab P11 LTE (TB-J606L), Himax HX83102E panel variant.
+ * First boot test: the J606F board with the J606L SoC ID, and the display
+ * left to the bootloader framebuffer until the panel is supported.
+ */
+
+#include <dt-bindings/arm/qcom,ids.h>
+#include "sm6115p-lenovo-j606f.dts"
+
+/ {
+	model = "Lenovo Tab P11 LTE (J606L)";
+	compatible = "lenovo,j606l", "qcom,sm6115";
+
+	/* required for bootloader to select correct board */
+	qcom,msm-id = <QCOM_ID_SM6115 0x10000>;
+	qcom,board-id = <34 3>;
+};
+
+/*
+ * Keep the display as the bootloader left it, for the framebuffer: the
+ * display clock controller reconfigures its PLL when it probes.
+ */
+&dispcc {
+	status = "disabled";
+};
+
+/* The NT36523W panel of the J606F is not the one on this unit */
+&mdss {
+	status = "disabled";
+};
+
+/* Firmware from the modem partition, in its split .mdt format */
+&remoteproc_adsp {
+	firmware-name = "qcom/sm6115/LENOVO/J606L/adsp.mdt";
+};
+
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm6115/LENOVO/J606L/cdsp.mdt";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm6115/LENOVO/J606L/modem.mdt";
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+/* Keyboard cover MCUs behind the pogo pins */
+&i2c0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchpad@60 {
+		compatible = "hid-over-i2c";
+		reg = <0x60>;
+		hid-descr-addr = <0x1>;
+		post-power-on-delay-ms = <100>;
+		interrupts-extended = <&tlmm 93 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pogo_tp_int>;
+		pinctrl-names = "default";
+		wakeup-source;
+	};
+};
+
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	keyboard@61 {
+		compatible = "hid-over-i2c";
+		reg = <0x61>;
+		hid-descr-addr = <0x1>;
+		post-power-on-delay-ms = <100>;
+		interrupts-extended = <&tlmm 96 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pogo_kbd_int>;
+		pinctrl-names = "default";
+		wakeup-source;
+	};
+};
+
+&tlmm {
+	pogo_tp_int: pogo-tp-int-state {
+		pins = "gpio93";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_kbd_int: pogo-kbd-int-state {
+		pins = "gpio96";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* What the vendor dock driver sets at probe, until it is ported */
+	pogo-mcu-reset-hog {
+		gpio-hog;
+		gpios = <48 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "pogo-mcu-reset";
+	};
+
+	pogo-mcu-switch-hog {
+		gpio-hog;
+		gpios = <41 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "pogo-mcu-switch";
+	};
+};
