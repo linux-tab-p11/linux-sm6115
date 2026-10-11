@@ -15,6 +15,21 @@
 	/* required for bootloader to select correct board */
 	qcom,msm-id = <QCOM_ID_SM6115 0x10000>;
 	qcom,board-id = <34 3>;
+
+	gpio-keys {
+		pinctrl-0 = <&vol_up_n>, <&hall_int_n>;
+
+		/* Hall sensor, closed by the magnet of the keyboard cover */
+		switch-lid {
+			label = "Lid";
+			gpios = <&tlmm 36 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
 };
 
 /*
@@ -85,6 +100,13 @@
 };
 
 &tlmm {
+	hall_int_n: hall-int-n-state {
+		pins = "gpio36";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	pogo_tp_int: pogo-tp-int-state {
 		pins = "gpio93";
 		function = "gpio";
