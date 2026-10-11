@@ -58,6 +58,11 @@
 	};
 };
 
+/* Firmware from the vendor partition, in its split .mdt format */
+&gpu_zap_shader {
+	firmware-name = "qcom/sm6115/LENOVO/J606L/a610_zap.mdt";
+};
+
 /* Firmware from the modem partition, in its split .mdt format */
 &remoteproc_adsp {
 	firmware-name = "qcom/sm6115/LENOVO/J606L/adsp.mdt";
