@@ -24,6 +24,8 @@ properties:
           - holitech,htf065h045
           # IVO t109nw41 11.0" WUXGA TFT LCD panel
           - ivo,t109nw41
+          # BOE 11.0" 1200x2000 TFT LCD panel of the Lenovo Tab P11 (TB-J606L)
+          - lenovo,j606l-boe-hx83102e
           # KINGDISPLAY KD110N11-51IE 10.95" WUXGA TFT LCD panel
           - kingdisplay,kd110n11-51ie
           # STARRY 2082109QFH040022-50E 10.95" WUXGA TFT LCD panel
