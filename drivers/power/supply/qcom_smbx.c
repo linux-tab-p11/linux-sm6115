@@ -423,12 +423,39 @@ struct smb_match_data;
  * @status_change_work: Worker to handle plug/unplug events
  * @typec_current_ua:	Input current advertised by the Type-C supplier, 0 if none
  * @status_work_ready:	Set once @status_change_work can be queued
+ * @jeita_work:		Worker following the battery temperature
+ * @jeita_enabled:	If the battery info has temperature limits
+ * @temp_zone:		Current battery temperature zone
+ * @fcc_ua:		Nominal fast charge current
+ * @fv_uv:		Nominal float voltage, 0 if left to the firmware
+ * @temp_min:		Minimum battery temperature for charging, in Celsius
+ * @temp_max:		Maximum battery temperature for charging, in Celsius
+ * @temp_alert_min:	Temperature below which the low limits apply
+ * @temp_alert_max:	Temperature above which the high limits apply
+ * @alert_low_fcc_ua:	Fast charge current below @temp_alert_min, if > 0
+ * @alert_low_fv_uv:	Float voltage below @temp_alert_min, if > 0
+ * @alert_high_fcc_ua:	Fast charge current above @temp_alert_max, if > 0
+ * @alert_high_fv_uv:	Float voltage above @temp_alert_max, if > 0
  * @cable_irq:		USB plugin IRQ
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
  * @chg_psy:		Charger power supply instance
  */
+/* Battery temperature zones, from the coldest to the hottest */
+enum smb_temp_zone {
+	SMB_TEMP_COLD,		/* below the operating range: no charging */
+	SMB_TEMP_COOL,		/* below the low alert temperature */
+	SMB_TEMP_NORMAL,
+	SMB_TEMP_WARM,		/* above the high alert temperature */
+	SMB_TEMP_HOT,		/* above the operating range: no charging */
+	SMB_TEMP_UNKNOWN,	/* temperature unavailable: lowest limits */
+};
+
+/* How often the battery temperature is checked, and the hysteresis */
+#define SMB_JEITA_POLL_MS			30000
+#define SMB_JEITA_HYST_DECIDEG			10
+
 struct smb_chip {
 	struct device *dev;
 	const char *name;
@@ -447,6 +474,20 @@ struct smb_chip {
 	struct delayed_work status_change_work;
 	unsigned int typec_current_ua;
 	bool status_work_ready;
+
+	struct delayed_work jeita_work;
+	bool jeita_enabled;
+	enum smb_temp_zone temp_zone;
+	int fcc_ua;
+	int fv_uv;
+	int temp_min;
+	int temp_max;
+	int temp_alert_min;
+	int temp_alert_max;
+	int alert_low_fcc_ua;
+	int alert_low_fv_uv;
+	int alert_high_fcc_ua;
+	int alert_high_fv_uv;
 	int cable_irq;
 	bool wakeup_enabled;
 
@@ -868,7 +909,19 @@ static int smb_get_prop_health(struct smb_chip *chip, int *val)
 	case SMB2:
 		return smb2_get_prop_health(chip, val);
 	case SMB5:
+	{
+		switch (chip->temp_zone) {
+		case SMB_TEMP_COLD:
+			*val = POWER_SUPPLY_HEALTH_COLD;
+			return 0;
+		case SMB_TEMP_HOT:
+			*val = POWER_SUPPLY_HEALTH_OVERHEAT;
+			return 0;
+		default:
+			break;
+		}
 		return smb5_get_prop_health(chip, val);
+	}
 	default:
 		dev_err(chip->dev, "unsupported SMB chip generation\n");
 		return -EINVAL;
@@ -1002,6 +1055,205 @@ static bool smb_batt_info_has_prop(struct power_supply_battery_info *batt_info,
 	return power_supply_battery_info_has_prop(batt_info, prop);
 }
 
+/*
+ * Software JEITA: follow the temperature of the battery this charger
+ * supplies (a battery power supply listing it in "power-supplies"), and
+ * apply the temperature limits of the battery info.
+ */
+static void smb_jeita_init(struct smb_chip *chip,
+			   struct power_supply_battery_info *batt_info,
+			   int fcc_ua, int fv_uv)
+{
+	chip->fcc_ua = fcc_ua;
+	chip->fv_uv = fv_uv;
+	chip->temp_min = batt_info->temp_min;
+	chip->temp_max = batt_info->temp_max;
+	chip->temp_alert_min = batt_info->temp_alert_min;
+	chip->temp_alert_max = batt_info->temp_alert_max;
+	chip->alert_low_fcc_ua = batt_info->alert_low_temp_charge_current_ua;
+	chip->alert_low_fv_uv = batt_info->alert_low_temp_charge_voltage_uv;
+	chip->alert_high_fcc_ua = batt_info->alert_high_temp_charge_current_ua;
+	chip->alert_high_fv_uv = batt_info->alert_high_temp_charge_voltage_uv;
+	chip->temp_zone = SMB_TEMP_NORMAL;
+	chip->jeita_enabled = chip->temp_min != INT_MIN ||
+			      chip->temp_max != INT_MAX ||
+			      chip->temp_alert_min != INT_MIN ||
+			      chip->temp_alert_max != INT_MAX;
+}
+
+static int smb_match_battery(struct power_supply *psy, void *data)
+{
+	struct power_supply **batt = data;
+	const char *chg_name = (*batt)->desc->name;
+	int i;
+
+	if (psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+		return 0;
+
+	for (i = 0; i < psy->num_supplies; i++) {
+		if (!strcmp(psy->supplied_from[i], chg_name)) {
+			get_device(&psy->dev);
+			*batt = psy;
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Battery temperature, in tenths of a degree Celsius */
+static int smb_get_batt_temp(struct smb_chip *chip, int *temp)
+{
+	struct power_supply *batt = chip->chg_psy;
+	union power_supply_propval val;
+	int rc;
+
+	if (power_supply_for_each_psy(&batt, smb_match_battery) <= 0)
+		return -ENODEV;
+
+	rc = power_supply_get_property(batt, POWER_SUPPLY_PROP_TEMP, &val);
+	put_device(&batt->dev);
+	if (!rc)
+		*temp = val.intval;
+
+	return rc;
+}
+
+/*
+ * Zone of a temperature, with each threshold moved by @hyst towards the
+ * normal zone: leaving a zone takes @hyst more than entering it.
+ */
+static enum smb_temp_zone smb_temp_zone_of(struct smb_chip *chip, int temp,
+					   int hyst)
+{
+	if (chip->temp_min != INT_MIN && temp < chip->temp_min * 10 + hyst)
+		return SMB_TEMP_COLD;
+	if (chip->temp_max != INT_MAX && temp > chip->temp_max * 10 - hyst)
+		return SMB_TEMP_HOT;
+	if (chip->temp_alert_min != INT_MIN &&
+	    temp < chip->temp_alert_min * 10 + hyst)
+		return SMB_TEMP_COOL;
+	if (chip->temp_alert_max != INT_MAX &&
+	    temp > chip->temp_alert_max * 10 - hyst)
+		return SMB_TEMP_WARM;
+	return SMB_TEMP_NORMAL;
+}
+
+static int smb_temp_zone_severity(enum smb_temp_zone zone)
+{
+	switch (zone) {
+	case SMB_TEMP_NORMAL:
+		return 0;
+	case SMB_TEMP_COOL:
+	case SMB_TEMP_WARM:
+	case SMB_TEMP_UNKNOWN:
+		return 1;
+	default:
+		return 2;
+	}
+}
+
+static int smb_apply_temp_zone(struct smb_chip *chip, enum smb_temp_zone zone)
+{
+	const struct smb_match_data *match_data = chip->match_data;
+	int fcc_ua = chip->fcc_ua, fv_uv = chip->fv_uv;
+	bool cool = zone == SMB_TEMP_COOL || zone == SMB_TEMP_UNKNOWN;
+	bool warm = zone == SMB_TEMP_WARM || zone == SMB_TEMP_UNKNOWN;
+	bool enable = zone != SMB_TEMP_COLD && zone != SMB_TEMP_HOT;
+	int rc;
+
+	if (cool && chip->alert_low_fcc_ua > 0)
+		fcc_ua = min(fcc_ua, chip->alert_low_fcc_ua);
+	if (cool && chip->alert_low_fv_uv > 0 && fv_uv)
+		fv_uv = min(fv_uv, chip->alert_low_fv_uv);
+	if (warm && chip->alert_high_fcc_ua > 0)
+		fcc_ua = min(fcc_ua, chip->alert_high_fcc_ua);
+	if (warm && chip->alert_high_fv_uv > 0 && fv_uv)
+		fv_uv = min(fv_uv, chip->alert_high_fv_uv);
+
+	/* Stop charging before lowering the limits, restart it after */
+	if (!enable) {
+		rc = regmap_update_bits(chip->regmap,
+					chip->base + CHARGING_ENABLE_CMD,
+					CHARGING_ENABLE_CMD_BIT, 0);
+		if (rc < 0)
+			return rc;
+	}
+
+	rc = regmap_update_bits(chip->regmap,
+				chip->base + FAST_CHARGE_CURRENT_CFG,
+				FAST_CHARGE_CURRENT_SETTING_MASK,
+				fcc_ua / match_data->fcc_step_ua);
+	if (rc < 0)
+		return rc;
+
+	if (fv_uv >= (int)match_data->fv_min_uv) {
+		rc = regmap_update_bits(chip->regmap,
+					chip->base + FLOAT_VOLTAGE_CFG,
+					FLOAT_VOLTAGE_SETTING_MASK,
+					(fv_uv - match_data->fv_min_uv) /
+					match_data->fv_step_uv);
+		if (rc < 0)
+			return rc;
+	}
+
+	if (enable)
+		rc = regmap_update_bits(chip->regmap,
+					chip->base + CHARGING_ENABLE_CMD,
+					CHARGING_ENABLE_CMD_BIT,
+					CHARGING_ENABLE_CMD_BIT);
+
+	return rc;
+}
+
+static void smb_jeita_work(struct work_struct *work)
+{
+	static const char * const zone_names[] = {
+		[SMB_TEMP_COLD] = "cold, charging stopped",
+		[SMB_TEMP_COOL] = "cool",
+		[SMB_TEMP_NORMAL] = "normal",
+		[SMB_TEMP_WARM] = "warm",
+		[SMB_TEMP_HOT] = "hot, charging stopped",
+		[SMB_TEMP_UNKNOWN] = "unknown",
+	};
+	struct smb_chip *chip = container_of(to_delayed_work(work),
+					     struct smb_chip, jeita_work);
+	enum smb_temp_zone zone, prev = chip->temp_zone;
+	int temp, rc;
+
+	rc = smb_get_batt_temp(chip, &temp);
+	if (rc < 0) {
+		zone = SMB_TEMP_UNKNOWN;
+	} else {
+		zone = smb_temp_zone_of(chip, temp, 0);
+		if (prev != SMB_TEMP_UNKNOWN &&
+		    smb_temp_zone_severity(zone) < smb_temp_zone_severity(prev))
+			zone = smb_temp_zone_of(chip, temp,
+						SMB_JEITA_HYST_DECIDEG);
+	}
+
+	if (zone != prev) {
+		rc = smb_apply_temp_zone(chip, zone);
+		if (rc < 0) {
+			dev_err(chip->dev, "Couldn't apply temperature limits: %d\n",
+				rc);
+		} else {
+			if (zone == SMB_TEMP_UNKNOWN)
+				dev_warn(chip->dev,
+					 "battery temperature unavailable, lowest limits\n");
+			else
+				dev_info(chip->dev, "battery at %d.%d C: %s\n",
+					 temp / 10, abs(temp % 10),
+					 zone_names[zone]);
+			chip->temp_zone = zone;
+			power_supply_changed(chip->chg_psy);
+		}
+	}
+
+	schedule_delayed_work(&chip->jeita_work,
+			      msecs_to_jiffies(SMB_JEITA_POLL_MS));
+}
+
 static int smb_power_supply_init(struct power_supply *psy)
 {
 	struct smb_chip *chip = power_supply_get_drvdata(psy);
@@ -1103,6 +1355,10 @@ static int smb_power_supply_init(struct power_supply *psy)
 				 "charge limits: float=firmware fast=%u uA input=%u uA\n",
 				 fast_charge_current_sel * match_data->fcc_step_ua,
 				 SDP_CURRENT_UA);
+
+		smb_jeita_init(chip, batt_info,
+			       fast_charge_current_sel * match_data->fcc_step_ua,
+			       program_float_voltage ? float_voltage_uv : 0);
 	}
 
 	rc = 0;
@@ -1454,6 +1710,8 @@ static int smb_probe(struct platform_device *pdev)
 	if (!chip)
 		return -ENOMEM;
 
+	chip->temp_zone = SMB_TEMP_NORMAL;
+
 	chip->dev = &pdev->dev;
 	chip->name = pdev->name;
 
@@ -1559,6 +1817,15 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
 	smp_store_release(&chip->status_work_ready, true);
+
+	if (chip->jeita_enabled) {
+		rc = devm_delayed_work_autocancel(chip->dev, &chip->jeita_work,
+						  smb_jeita_work);
+		if (rc)
+			return dev_err_probe(chip->dev, rc,
+					     "Failed to init JEITA work\n");
+		schedule_delayed_work(&chip->jeita_work, 0);
+	}
 	/* Pick up a Type-C current that arrived before */
 	if (READ_ONCE(chip->typec_current_ua))
 		schedule_delayed_work(&chip->status_change_work, 0);
