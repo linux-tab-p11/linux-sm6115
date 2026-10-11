@@ -58,6 +58,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_AW88395
 	imply SND_SOC_AW88081
 	imply SND_SOC_AW88166
+	imply SND_SOC_AW88258
 	imply SND_SOC_AW88261
 	imply SND_SOC_AW88399
 	imply SND_SOC_BT_SCO
@@ -692,6 +693,15 @@ config SND_SOC_AW88166
 	  The awinic AW88166 is an I2S/TDM input, high efficiency
 	  digital Smart K audio amplifier with sound quality
 	  enhancement algorithms and speaker protection.
+
+config SND_SOC_AW88258
+	tristate "Soc Audio for awinic aw88258"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  This option enables support for the Awinic AW88258 class D smart
+	  power amplifier, configured from an Awinic ACF register list, as
+	  used in the Lenovo Tab P11.
 
 config SND_SOC_AW88261
 	tristate "Soc Audio for awinic aw88261"
