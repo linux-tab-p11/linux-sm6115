@@ -5,6 +5,7 @@
 
 #include <dt-bindings/arm/qcom,ids.h>
 #include "sm6115p-lenovo-j606f.dts"
+#include "pmi632.dtsi"
 
 / {
 	model = "Lenovo Tab P11 LTE (J606L)";
@@ -42,6 +43,7 @@
 		pp1800-supply = <&pm6125_l9>;
 		avdd-supply = <&lcd_bias_pos>;
 		avee-supply = <&lcd_bias_neg>;
+		backlight = <&backlight>;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&mdss_dsi_active>;
@@ -98,10 +100,13 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
-	/*
-	 * SGM37604A backlight driver at 0x36: left as the bootloader set it
-	 * up (brightness from the PWM output of the panel) until supported.
-	 */
+	backlight: backlight@36 {
+		compatible = "sgmicro,sgm37604a";
+		reg = <0x36>;
+		enable-gpios = <&pmi632_gpios 6 GPIO_ACTIVE_HIGH>;
+		/* The full scale of the vendor kernel */
+		max-brightness = <3447>;
+	};
 
 	regulator@3e {
 		compatible = "ti,tps65132";
