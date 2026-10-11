@@ -22,11 +22,17 @@
 		voltage-max-design-microvolt = <4400000>;
 		constant-charge-voltage-max-microvolt = <4400000>;
 		/*
-		 * The vendor charges at up to 4.5 A between 15 and 45 degrees,
-		 * with an SMB1355 in parallel, and at 1.5 A outside: keep to
-		 * 1.5 A without temperature-dependent limits.
+		 * The limits of the vendor kernel, which also charges with an
+		 * SMB1355 in parallel, up to 4.5 A between 15 and 45 C: the
+		 * PMI632 alone does up to 3 A.
 		 */
-		constant-charge-current-max-microamp = <1500000>;
+		constant-charge-current-max-microamp = <3000000>;
+		operating-range-celsius = <0 50>;
+		alert-celsius = <15 45>;
+		alert-low-temp-charge-current-microamp = <1500000>;
+		alert-low-temp-charge-voltage-microvolt = <4400000>;
+		alert-high-temp-charge-current-microamp = <1500000>;
+		alert-high-temp-charge-voltage-microvolt = <4200000>;
 	};
 
 	/* External 5 V boost for VBUS when the USB-C port is a source */
@@ -175,6 +181,8 @@
 	fuel-gauge@55 {
 		compatible = "mitsumi,mm8013";
 		reg = <0x55>;
+		/* The charger follows the battery temperature it reports */
+		power-supplies = <&pmi632_charger>;
 	};
 
 	touchpad@60 {
