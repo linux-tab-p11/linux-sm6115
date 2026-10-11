@@ -421,6 +421,8 @@ struct smb_match_data;
  * @initial_usb_suspend:	USB input suspend state before SMB5 setup
  * @initial_charge_enable: Charging enable state before hardware setup
  * @status_change_work: Worker to handle plug/unplug events
+ * @typec_current_ua:	Input current advertised by the Type-C supplier, 0 if none
+ * @status_work_ready:	Set once @status_change_work can be queued
  * @cable_irq:		USB plugin IRQ
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
@@ -443,6 +445,8 @@ struct smb_chip {
 	u8 initial_charge_enable;
 
 	struct delayed_work status_change_work;
+	unsigned int typec_current_ua;
+	bool status_work_ready;
 	int cable_irq;
 	bool wakeup_enabled;
 
@@ -721,8 +725,39 @@ static void smb_status_change_work(struct work_struct *work)
 		break;
 	}
 
+	/* A Type-C source can provide more than its BC1.2 type tells */
+	current_ua = max(current_ua, READ_ONCE(chip->typec_current_ua));
+	current_ua = min(current_ua, chip->icl_max_ua);
+
 	smb_set_current_limit(chip, current_ua);
 	power_supply_changed(chip->chg_psy);
+}
+
+/*
+ * Follow the input current advertised by the Type-C port controller, when
+ * it is the supplier of the charger ("power-supplies" in the device tree).
+ * Without a Type-C current, the BC1.2 detection result is used.
+ */
+static void smb_external_power_changed(struct power_supply *psy)
+{
+	struct smb_chip *chip = power_supply_get_drvdata(psy);
+	union power_supply_propval val;
+	unsigned int current_ua = 0;
+
+	if (!power_supply_get_property_from_supplier(psy,
+						     POWER_SUPPLY_PROP_CURRENT_MAX,
+						     &val) && val.intval > 0)
+		current_ua = val.intval;
+
+	if (current_ua == READ_ONCE(chip->typec_current_ua))
+		return;
+
+	dev_dbg(chip->dev, "Type-C input current: %u uA\n", current_ua);
+	WRITE_ONCE(chip->typec_current_ua, current_ua);
+
+	/* Before the work is set up, the next status change picks it up */
+	if (smp_load_acquire(&chip->status_work_ready))
+		mod_delayed_work(system_wq, &chip->status_change_work, 0);
 }
 
 static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
@@ -1111,6 +1146,7 @@ static const struct power_supply_desc smb_psy_desc = {
 	.get_property = smb_get_property,
 	.set_property = smb_set_property,
 	.property_is_writeable = smb_property_is_writable,
+	.external_power_changed = smb_external_power_changed,
 	.init = smb_power_supply_init,
 };
 
@@ -1522,6 +1558,10 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
+	smp_store_release(&chip->status_work_ready, true);
+	/* Pick up a Type-C current that arrived before */
+	if (READ_ONCE(chip->typec_current_ua))
+		schedule_delayed_work(&chip->status_change_work, 0);
 
 	rc = smb_init_irq(chip, &irq, "bat-ov", smb_handle_batt_overvoltage);
 	if (rc < 0)
