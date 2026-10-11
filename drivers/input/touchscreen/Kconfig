@@ -1402,6 +1402,20 @@ config TOUCHSCREEN_ZINITIX
 	  To compile this driver as a module, choose M here: the
 	  module will be called zinitix.
 
+config TOUCHSCREEN_HIMAX_HX83102E
+	tristate "Himax HX83102E touchscreen"
+	depends on SPI && DRM_PANEL
+	select CRC32
+	help
+	  Say Y here if you have a touchscreen and active pen using the
+	  Himax HX83102E TDDI controller, as on the Lenovo Tab P11.
+
+	  The controller has no flash: its firmware (Himax_firmware.bin)
+	  is loaded every time the panel is powered on.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called himax_hx83102e.
+
 config TOUCHSCREEN_HIMAX_HX83112B
 	tristate "Himax hx83112b touchscreen driver"
 	depends on I2C
