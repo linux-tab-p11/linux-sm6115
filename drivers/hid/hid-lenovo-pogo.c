@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * HID driver for the Lenovo Tab P11 (TB-J606) keyboard cover
+ *
+ * The cover connects through pogo pins to two MCUs in the tablet, which
+ * are exposed as HID over I2C devices: the keyboard (17EF:6103) and an
+ * ELAN touchpad (04F3:3164). Both devices exist whether or not the cover
+ * is attached; the keyboard MCU reports the cover state in a vendor
+ * report.
+ *
+ * This driver binds to the keyboard and:
+ *  - creates or removes the keyboard input devices, and binds or unbinds
+ *    the touchpad, as the cover is attached or detached;
+ *  - reports SW_TABLET_MODE while the keyboard is detached, or folded
+ *    against the screen or the back of the tablet;
+ *  - maps the Lenovo specific consumer usages to standard key codes.
+ */
+
+#include <linux/bitfield.h>
+#include <linux/device.h>
+#include <linux/hid.h>
+#include <linux/input.h>
+#include <linux/jiffies.h>
+#include <linux/module.h>
+#include <linux/workqueue.h>
+
+#include "hid-ids.h"
+
+#define HID_UP_LENOVO_POGO		0xffa00000
+
+#define POGO_STATUS_REPORT_ID		0x06
+#define POGO_STATUS_REPORT_SIZE		7	/* report ID + 6 bytes */
+
+/* Status byte (data[1]) of the status report */
+#define POGO_STATUS_KB_CONNECT		BIT(0)
+#define POGO_STATUS_CRADLE		GENMASK(3, 1)
+#define POGO_STATUS_KB_STATE		GENMASK(5, 4)
+#define POGO_STATUS_TP_SUSPEND		BIT(6)
+#define POGO_STATUS_KB_HALL		BIT(7)	/* keyboard folded */
+
+struct lenovo_pogo {
+	struct hid_device *hdev;
+	struct input_dev *switch_input;
+	struct delayed_work status_work;
+	u8 status;
+	bool status_valid;
+	bool kbd_present;
+	struct device *touchpad;	/* I2C device, while unbound */
+	bool removing;
+};
+
+/* Touchpad handling */
+
+static int lenovo_pogo_match_touchpad(struct device *dev, const void *data)
+{
+	struct hid_device *hdev = to_hid_device(dev);
+
+	return hdev->bus == BUS_I2C &&
+	       hdev->vendor == USB_VENDOR_ID_ELAN &&
+	       hdev->product == I2C_DEVICE_ID_LENOVO_TB_J606_TOUCHPAD;
+}
+
+static struct device *lenovo_pogo_find_touchpad(void)
+{
+	return bus_find_device(&hid_bus_type, NULL, NULL,
+			       lenovo_pogo_match_touchpad);
+}
+
+/*
+ * The touchpad loses power when the cover is detached: unbind the I2C
+ * device rather than the HID one, so that i2c-hid powers it on, resets
+ * it and reads its descriptor again when the cover is attached.
+ */
+static void lenovo_pogo_set_touchpad(struct lenovo_pogo *pogo, bool present)
+{
+	struct device *dev;
+	int ret;
+
+	if (present) {
+		if (!pogo->touchpad)
+			return;
+
+		ret = device_attach(pogo->touchpad);
+		if (ret < 0)
+			hid_warn(pogo->hdev, "failed to bind the touchpad: %d\n",
+				 ret);
+
+		put_device(pogo->touchpad);
+		pogo->touchpad = NULL;
+	} else {
+		dev = lenovo_pogo_find_touchpad();
+		if (!dev)
+			return;
+
+		pogo->touchpad = get_device(dev->parent);
+		put_device(dev);
+		device_release_driver(pogo->touchpad);
+	}
+}
+
+/* Keyboard handling */
+
+static void lenovo_pogo_set_keyboard(struct lenovo_pogo *pogo, bool present)
+{
+	struct hid_device *hdev = pogo->hdev;
+
+	if (present) {
+		if (!hidinput_connect(hdev, 0))
+			hdev->claimed |= HID_CLAIMED_INPUT;
+	} else if (hdev->claimed & HID_CLAIMED_INPUT) {
+		/*
+		 * Clear the flag first: the fields still point to the
+		 * hid_inputs that hidinput_disconnect() frees.
+		 */
+		hdev->claimed &= ~HID_CLAIMED_INPUT;
+		hidinput_disconnect(hdev);
+	}
+}
+
+static void lenovo_pogo_status_work(struct work_struct *work)
+{
+	struct lenovo_pogo *pogo = container_of(to_delayed_work(work),
+						struct lenovo_pogo,
+						status_work);
+	struct hid_device *hdev = pogo->hdev;
+	bool present;
+	u8 status;
+
+	if (READ_ONCE(pogo->removing))
+		return;
+
+	status = READ_ONCE(pogo->status);
+	present = status & POGO_STATUS_KB_CONNECT;
+
+	input_report_switch(pogo->switch_input, SW_TABLET_MODE,
+			    !present || (status & POGO_STATUS_KB_HALL));
+	input_sync(pogo->switch_input);
+
+	if (present == pogo->kbd_present)
+		return;
+
+	/*
+	 * Keep input reports out while the input devices change. The HID
+	 * core holds this lock while removing the driver, which waits for
+	 * this work: do not block on it.
+	 */
+	if (down_trylock(&hdev->driver_input_lock)) {
+		schedule_delayed_work(&pogo->status_work,
+				      msecs_to_jiffies(10));
+		return;
+	}
+
+	hid_info(hdev, "keyboard cover %s\n", present ? "attached" : "detached");
+	lenovo_pogo_set_keyboard(pogo, present);
+	up(&hdev->driver_input_lock);
+
+	lenovo_pogo_set_touchpad(pogo, present);
+	pogo->kbd_present = present;
+}
+
+static void lenovo_pogo_parse_status(struct lenovo_pogo *pogo, const u8 *data)
+{
+	u8 status = data[1];
+
+	if (!pogo->status_valid)
+		hid_info(pogo->hdev, "MCU fw %02x, keyboard fw %02x, touchpad fw %02x\n",
+			 data[2], data[3], data[4]);
+
+	if (!pogo->status_valid || status != pogo->status)
+		hid_dbg(pogo->hdev,
+			"status %02x: connect %d cradle %lu state %lu tp_suspend %d hall %d\n",
+			status, !!(status & POGO_STATUS_KB_CONNECT),
+			FIELD_GET(POGO_STATUS_CRADLE, status),
+			FIELD_GET(POGO_STATUS_KB_STATE, status),
+			!!(status & POGO_STATUS_TP_SUSPEND),
+			!!(status & POGO_STATUS_KB_HALL));
+
+	WRITE_ONCE(pogo->status, status);
+	pogo->status_valid = true;
+
+	if (!READ_ONCE(pogo->removing))
+		schedule_delayed_work(&pogo->status_work, 0);
+}
+
+static int lenovo_pogo_raw_event(struct hid_device *hdev,
+				 struct hid_report *report, u8 *data, int size)
+{
+	struct lenovo_pogo *pogo = hid_get_drvdata(hdev);
+
+	if (report->id == POGO_STATUS_REPORT_ID &&
+	    size >= POGO_STATUS_REPORT_SIZE)
+		lenovo_pogo_parse_status(pogo, data);
+
+	return 0;
+}
+
+static int lenovo_pogo_input_mapping(struct hid_device *hdev,
+				     struct hid_input *hi,
+				     struct hid_field *field,
+				     struct hid_usage *usage,
+				     unsigned long **bit, int *max)
+{
+	unsigned int code;
+
+	/* The status report is not an input */
+	if ((usage->hid & HID_USAGE_PAGE) == HID_UP_LENOVO_POGO)
+		return -1;
+
+	if ((usage->hid & HID_USAGE_PAGE) != HID_UP_CONSUMER)
+		return 0;
+
+	switch (usage->hid & HID_USAGE) {
+	case 0x38d:
+		code = KEY_FULL_SCREEN;
+		break;
+	case 0x38e:
+		code = KEY_SCREENLOCK;
+		break;
+	case 0x38f:
+		/* Alarm key: there is no standard key code for it */
+		code = KEY_PROG1;
+		break;
+	case 0x390:
+		code = KEY_LANGUAGE;
+		break;
+	default:
+		return 0;
+	}
+
+	hid_map_usage_clear(hi, usage, bit, max, EV_KEY, code);
+	return 1;
+}
+
+/* Probe and removal */
+
+static int lenovo_pogo_switch_init(struct lenovo_pogo *pogo)
+{
+	struct hid_device *hdev = pogo->hdev;
+	struct input_dev *input;
+
+	/* Kept while the keyboard input devices come and go */
+	input = devm_input_allocate_device(&hdev->dev);
+	if (!input)
+		return -ENOMEM;
+
+	input->name = "Lenovo TB-J606 keyboard cover switch";
+	input->phys = devm_kasprintf(&hdev->dev, GFP_KERNEL, "%s/switch",
+				     hdev->phys);
+	input->id.bustype = hdev->bus;
+	input->id.vendor = hdev->vendor;
+	input->id.product = hdev->product;
+	input->id.version = hdev->version;
+	input_set_capability(input, EV_SW, SW_TABLET_MODE);
+
+	pogo->switch_input = input;
+
+	return input_register_device(input);
+}
+
+static int lenovo_pogo_probe(struct hid_device *hdev,
+			     const struct hid_device_id *id)
+{
+	struct lenovo_pogo *pogo;
+	int ret;
+
+	pogo = devm_kzalloc(&hdev->dev, sizeof(*pogo), GFP_KERNEL);
+	if (!pogo)
+		return -ENOMEM;
+
+	pogo->hdev = hdev;
+	/*
+	 * The MCU only reports the cover state when it changes: it does not
+	 * implement GET_REPORT, and answers any request with its HID
+	 * descriptor. Assume the cover is attached until told otherwise.
+	 */
+	pogo->kbd_present = true;
+	INIT_DELAYED_WORK(&pogo->status_work, lenovo_pogo_status_work);
+	hid_set_drvdata(hdev, pogo);
+
+	ret = lenovo_pogo_switch_init(pogo);
+	if (ret)
+		return ret;
+
+	ret = hid_parse(hdev);
+	if (ret)
+		return ret;
+
+	ret = hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+	if (ret)
+		return ret;
+
+	/* Keep the device open to receive the status reports */
+	ret = hid_hw_open(hdev);
+	if (ret)
+		goto err_stop;
+
+	return 0;
+
+err_stop:
+	hid_hw_stop(hdev);
+	return ret;
+}
+
+static void lenovo_pogo_remove(struct hid_device *hdev)
+{
+	struct lenovo_pogo *pogo = hid_get_drvdata(hdev);
+
+	WRITE_ONCE(pogo->removing, true);
+	cancel_delayed_work_sync(&pogo->status_work);
+
+	/* Give the touchpad back to its driver */
+	lenovo_pogo_set_touchpad(pogo, true);
+
+	hid_hw_close(hdev);
+	hid_hw_stop(hdev);
+}
+
+static const struct hid_device_id lenovo_pogo_devices[] = {
+	{ HID_I2C_DEVICE(USB_VENDOR_ID_LENOVO,
+			 I2C_DEVICE_ID_LENOVO_TB_J606_KEYBOARD) },
+	{ }
+};
+MODULE_DEVICE_TABLE(hid, lenovo_pogo_devices);
+
+static struct hid_driver lenovo_pogo_driver = {
+	.name = "lenovo-pogo",
+	.id_table = lenovo_pogo_devices,
+	.probe = lenovo_pogo_probe,
+	.remove = lenovo_pogo_remove,
+	.raw_event = lenovo_pogo_raw_event,
+	.input_mapping = lenovo_pogo_input_mapping,
+};
+module_hid_driver(lenovo_pogo_driver);
+
+MODULE_DESCRIPTION("Lenovo Tab P11 keyboard cover driver");
+MODULE_LICENSE("GPL");
