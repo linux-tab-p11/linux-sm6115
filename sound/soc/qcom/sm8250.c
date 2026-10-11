@@ -2,6 +2,7 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/bitops.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
@@ -55,6 +56,12 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 
 }
 
+static bool sm8250_is_tdm(struct snd_soc_dai *cpu_dai)
+{
+	return cpu_dai->id >= PRIMARY_TDM_RX_0 &&
+	       cpu_dai->id <= QUINARY_TDM_TX_7;
+}
+
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -63,10 +70,81 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct qcom_snd_tdm_slot_cfg cpu_cfg = {}, codec_cfg = {};
 
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+
+	/* A TDM link uses its slots: one channel per active slot */
+	if (sm8250_is_tdm(cpu_dai) &&
+	    !qcom_snd_get_dai_tdm_slots(rtd, &cpu_cfg, &codec_cfg) &&
+	    cpu_cfg.slots) {
+		unsigned int mask = (cpu_dai->id & 1) ? cpu_cfg.tx_mask :
+							cpu_cfg.rx_mask;
+
+		channels->min = channels->max = hweight32(mask) ?: cpu_cfg.slots;
+		/* 16-bit samples, in slots of any width */
+	}
+
+	return 0;
+}
+
+/*
+ * Configure a TDM link from the slots described for its CPU and codec DAIs:
+ * the slots, the channel to slot mapping (byte offsets in the frame) and
+ * the bit clock of the TDM interface.
+ */
+static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
+				struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct qcom_snd_tdm_slot_cfg cpu_cfg = {}, codec_cfg = {};
+	unsigned int offsets[8], channels = params_channels(params), i;
+	int clk_id, ret;
+
+	ret = qcom_snd_get_dai_tdm_slots(rtd, &cpu_cfg, &codec_cfg);
+	if (ret)
+		return ret == -ENOENT ? 0 : ret;
+	if (!cpu_cfg.slots)
+		return 0;
+
+	ret = qcom_snd_apply_dai_tdm_slots_cfg(rtd, &cpu_cfg, &codec_cfg);
+	if (ret)
+		return ret;
+
+	channels = min_t(unsigned int, channels, ARRAY_SIZE(offsets));
+	for (i = 0; i < channels; i++)
+		offsets[i] = i * cpu_cfg.slot_width / 8;
+
+	if (cpu_dai->id & 1)
+		ret = snd_soc_dai_set_channel_map(cpu_dai, channels, offsets,
+						  0, NULL);
+	else
+		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, channels,
+						  offsets);
+	if (ret)
+		return ret;
+
+	/* The bit clocks of the TDM groups (16 ports each) follow each other */
+	clk_id = Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT +
+		 2 * ((cpu_dai->id - PRIMARY_TDM_RX_0) / 16);
+
+	return snd_soc_dai_set_sysclk(cpu_dai, clk_id,
+				      params_rate(params) * cpu_cfg.slots *
+				      cpu_cfg.slot_width,
+				      SNDRV_PCM_STREAM_PLAYBACK);
+}
+
+static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+				struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+
+	if (sm8250_is_tdm(snd_soc_rtd_to_cpu(rtd, 0)))
+		return sm8250_tdm_hw_params(substream, params);
 
 	return 0;
 }
@@ -155,6 +233,7 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
+	.hw_params = sm8250_snd_hw_params,
 	.shutdown = qcom_snd_sdw_shutdown,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
