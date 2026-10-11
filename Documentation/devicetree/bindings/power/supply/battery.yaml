@@ -128,6 +128,22 @@ properties:
       - description: alert when battery temperature is lower than this value
       - description: alert when battery temperature is higher than this value
 
+  alert-low-temp-charge-current-microamp:
+    description: charging current to use when the battery temperature is
+      between the minimum operating temperature and the low alert one
+
+  alert-low-temp-charge-voltage-microvolt:
+    description: charging voltage to use when the battery temperature is
+      between the minimum operating temperature and the low alert one
+
+  alert-high-temp-charge-current-microamp:
+    description: charging current to use when the battery temperature is
+      between the high alert temperature and the maximum operating one
+
+  alert-high-temp-charge-voltage-microvolt:
+    description: charging voltage to use when the battery temperature is
+      between the high alert temperature and the maximum operating one
+
   # The volt-drop* -properties describe voltage-drop for a battery, described
   # as VDROP in:
   # https://patentimages.storage.googleapis.com/6c/f5/17/c1d901c220f6a9/US20150032394A1.pdf
