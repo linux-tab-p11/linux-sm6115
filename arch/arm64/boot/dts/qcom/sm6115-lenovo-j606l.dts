@@ -65,6 +65,15 @@
 		pinctrl-names = "default";
 	};
 
+	cam_vaf: regulator-cam-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vaf";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	wcd937x: audio-codec {
 		compatible = "qcom,wcd9370-codec";
 
@@ -300,6 +309,13 @@
 };
 
 &cci_i2c0 {
+	/* Autofocus of the rear camera */
+	cam_rear_lens: lens@c {
+		compatible = "dongwoon,dw9763";
+		reg = <0x0c>;
+		vdd-supply = <&cam_vaf>;
+	};
+
 	/* Rear camera */
 	camera@10 {
 		compatible = "ovti,ov13b10";
@@ -319,6 +335,7 @@
 
 		orientation = <1>;
 		rotation = <90>;
+		lens-focus = <&cam_rear_lens>;
 
 		port {
 			cam_rear_ep: endpoint {
