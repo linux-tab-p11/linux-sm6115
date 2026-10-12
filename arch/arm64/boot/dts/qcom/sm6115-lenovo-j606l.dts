@@ -4,6 +4,7 @@
  */
 
 #include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/input/gpio-keys.h>
 #include <dt-bindings/usb/pd.h>
 #include "sm6115p-lenovo-j606f.dts"
 #include "pmi632.dtsi"
@@ -179,7 +180,9 @@
 			linux,code = <SW_LID>;
 			debounce-interval = <15>;
 			linux,can-disable;
+			/* Wake up when the cover is opened, not when it is closed */
 			wakeup-source;
+			wakeup-event-action = <EV_ACT_DEASSERTED>;
 		};
 	};
 };
