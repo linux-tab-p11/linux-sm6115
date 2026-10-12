@@ -355,6 +355,8 @@
 };
 
 &usb {
+	/* Only the high-speed PHY is used: there is no pipe clock */
+	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
 
