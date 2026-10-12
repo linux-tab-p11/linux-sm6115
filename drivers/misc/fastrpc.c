@@ -273,6 +273,8 @@ struct fastrpc_invoke_ctx {
 	bool is_work_done;
 	/* process updates poll memory instead of glink response */
 	bool is_polled;
+	/* a signal interrupted the wait, the call is to be restarted */
+	bool interrupted;
 	struct kref refcount;
 	struct list_head node; /* list of ctxs */
 	struct completion work;
@@ -1348,6 +1350,30 @@ static int fastrpc_wait_for_completion(struct fastrpc_invoke_ctx *ctx,
 	return fastrpc_wait_for_response(ctx, kernel);
 }
 
+/*
+ * A call that a signal interrupted is still running on the DSP. Find it when
+ * the system call is restarted, so that it is waited for again instead of
+ * being sent a second time.
+ */
+static struct fastrpc_invoke_ctx *fastrpc_context_restore(struct fastrpc_user *fl,
+							   u32 handle, u32 sc)
+{
+	struct fastrpc_invoke_ctx *ctx, *found = NULL;
+
+	spin_lock(&fl->lock);
+	list_for_each_entry(ctx, &fl->pending, node) {
+		if (ctx->interrupted && ctx->pid == current->pid &&
+		    ctx->msg.handle == handle && ctx->sc == sc) {
+			ctx->interrupted = false;
+			found = ctx;
+			break;
+		}
+	}
+	spin_unlock(&fl->lock);
+
+	return found;
+}
+
 static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 				   u32 handle, u32 sc,
 				   struct fastrpc_invoke_args *args)
@@ -1366,6 +1392,16 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (handle == FASTRPC_INIT_HANDLE && !kernel) {
 		dev_warn_ratelimited(fl->sctx->dev, "user app trying to send a kernel RPC message (%d)\n",  handle);
 		return -EPERM;
+	}
+
+	if (!kernel) {
+		ctx = fastrpc_context_restore(fl, handle, sc);
+		if (ctx) {
+			/* The arguments of the interrupted call are gone */
+			if (ctx->nscalars)
+				ctx->args = args;
+			goto wait;
+		}
 	}
 
 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
@@ -1390,6 +1426,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (handle > FASTRPC_MAX_STATIC_HANDLE && fl->pd == USER_PD && fl->poll_mode)
 		ctx->is_polled = true;
 
+wait:
 	err = fastrpc_wait_for_completion(ctx, kernel);
 	if (err)
 		goto bail;
@@ -1417,6 +1454,7 @@ bail:
 
 	if (err == -ERESTARTSYS) {
 		spin_lock(&fl->lock);
+		ctx->interrupted = true;
 		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
 			list_del(&buf->node);
 			list_add_tail(&buf->node, &fl->cctx->invoke_interrupted_mmaps);
