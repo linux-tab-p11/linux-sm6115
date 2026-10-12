@@ -853,3 +853,9 @@
 		};
 	};
 };
+
+/* Core supply of the WCN3990 */
+&pm6125_l17 {
+	regulator-min-microvolt = <1304000>;
+	regulator-max-microvolt = <1304000>;
+};
