@@ -365,10 +365,27 @@
 							   PDO_FIXED_DUAL_ROLE |
 							   PDO_FIXED_DATA_SWAP)>;
 			op-sink-microwatt = <15000000>;
+			/* Analog headsets through a passive adapter */
+			accessory-mode-audio;
 
-			port {
-				usb_con_hs: endpoint {
-					remote-endpoint = <&usb_dwc3_hs>;
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					usb_con_hs: endpoint {
+						remote-endpoint = <&usb_dwc3_hs>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					usb_con_sbu: endpoint {
+						remote-endpoint = <&fsa4480_sbu_mux>;
+					};
 				};
 			};
 		};
@@ -461,6 +478,21 @@
 			regulator-max-microvolt = <5700000>;
 			enable-gpios = <&tlmm 44 GPIO_ACTIVE_HIGH>;
 			regulator-active-discharge = <1>;
+		};
+	};
+
+	/* Routes the headset of an audio accessory to the WCD9370 */
+	typec-mux@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&usb_con_sbu>;
+			};
 		};
 	};
 
