@@ -18,6 +18,8 @@
 	qcom,board-id = <34 3>;
 
 	aliases {
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
 		serial1 = &uart3;
 	};
 
@@ -38,6 +40,29 @@
 		alert-low-temp-charge-voltage-microvolt = <4400000>;
 		alert-high-temp-charge-current-microamp = <1500000>;
 		alert-high-temp-charge-voltage-microvolt = <4200000>;
+	};
+
+	/* Camera supplies: LDOs enabled by GPIOs, shared by both cameras */
+	cam_avdd: regulator-cam-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 112 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&cam_avdd_en>;
+		pinctrl-names = "default";
+	};
+
+	cam_dvdd: regulator-cam-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_dvdd";
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		gpio = <&tlmm 108 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&cam_dvdd_en>;
+		pinctrl-names = "default";
 	};
 
 	wcd937x: audio-codec {
@@ -246,6 +271,95 @@
 
 &gpi_dma0 {
 	status = "okay";
+};
+
+&camss {
+	vdd-csiphy-1p2-supply = <&pm6125_l18>;
+	vdd-csiphy-1p8-supply = <&pm6125_l12>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_rear_ep>;
+			};
+		};
+
+		port@2 {
+			csiphy2_ep: endpoint {
+				data-lanes = <0 1>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+	};
+};
+
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	/* Rear camera */
+	camera@10 {
+		compatible = "ovti,ov13b10";
+		reg = <0x10>;
+
+		clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&mclk0_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&cam_avdd>;
+		dvdd-supply = <&cam_dvdd>;
+		dovdd-supply = <&pm6125_l9>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_rear_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <560000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c1 {
+	/* Front camera */
+	camera@36 {
+		compatible = "ovti,ov8856";
+		reg = <0x36>;
+
+		clocks = <&gcc GCC_CAMSS_MCLK2_CLK>;
+		clock-names = "xvclk";
+		assigned-clocks = <&gcc GCC_CAMSS_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&mclk2_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&cam_avdd>;
+		dvdd-supply = <&cam_dvdd>;
+		dovdd-supply = <&pm6125_l9>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <720000000 360000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
 };
 
 &uart3 {
@@ -624,6 +738,21 @@
 		gpios = <41 GPIO_ACTIVE_HIGH>;
 		output-low;
 		line-name = "pogo-mcu-switch";
+	};
+
+	/* Shared with the sensor island: claim them */
+	cam_avdd_en: cam-avdd-en-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_dvdd_en: cam-dvdd-en-state {
+		pins = "gpio108";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	uart3_default: uart3-default-state {
