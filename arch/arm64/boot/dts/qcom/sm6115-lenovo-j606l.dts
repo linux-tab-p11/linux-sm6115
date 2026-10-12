@@ -35,12 +35,43 @@
 		alert-high-temp-charge-voltage-microvolt = <4200000>;
 	};
 
+	wcd937x: audio-codec {
+		compatible = "qcom,wcd9370-codec";
+
+		pinctrl-0 = <&wcd_reset_n>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&pm6125_l14>;
+		vdd-rxtx-supply = <&pm6125_l9>;
+		vdd-px-supply = <&pm6125_l9>;
+
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <1800000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+
+		qcom,rx-device = <&wcd937x_rx>;
+		qcom,tx-device = <&wcd937x_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
 	sound {
 		compatible = "lenovo,j606l-sndcard";
 		model = "Lenovo-TB-J606L";
 
 		pinctrl-0 = <&lpi_tdm1_active>;
 		pinctrl-names = "default";
+
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT4", "ADC2_OUTPUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -55,6 +86,48 @@
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+
+
+		headphones-dai-link {
+			link-name = "Headphones";
+
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+		};
+
+		mic-dai-link {
+			link-name = "Microphones";
+
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 1>, <&swr0 0>, <&txmacro 0>;
 			};
 		};
 
@@ -177,6 +250,48 @@
 
 &usb_dwc3_hs {
 	remote-endpoint = <&usb_con_hs>;
+};
+
+/* Internal codec: LPASS macros, SoundWire and a WCD9370 */
+&rxmacro {
+	status = "okay";
+};
+
+&txmacro {
+	status = "okay";
+};
+
+&vamacro {
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd937x_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+
+		/* HPH_L/R, CLSH, COMP_L/R, LO, DSD_L/R on master ports 1-5 */
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+		qcom,rx-channel-mapping = /bits/ 8 <1 2 1 1 2 1 1 2>;
+	};
+};
+
+&swr0 {
+	status = "okay";
+
+	wcd937x_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+
+		/*
+		 * ADC1, ADC2/3, DMIC0-3/MBHC, DMIC4-7 on master ports 1, 2, 3, 3:
+		 * the TX macro takes ADC1 as SWR_MIC0 and ADC2 as SWR_MIC4
+		 */
+		qcom,tx-port-mapping = <1 2 3 3>;
+		qcom,tx-channel-mapping = /bits/ 8 <1 1 2 1 2 3 3 4 1 2 3>;
+	};
 };
 
 /* Primary TDM, as configured by the vendor kernel */
@@ -401,6 +516,13 @@
 		drive-strength = <2>;
 		bias-disable;
 		output-low;
+	};
+
+	wcd_reset_n: wcd-reset-n-state {
+		pins = "gpio92";
+		function = "gpio";
+		drive-strength = <16>;
+		output-high;
 	};
 
 	fusb302_int: fusb302-int-state {
