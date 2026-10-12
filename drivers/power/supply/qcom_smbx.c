@@ -1250,8 +1250,8 @@ static void smb_jeita_work(struct work_struct *work)
 		}
 	}
 
-	schedule_delayed_work(&chip->jeita_work,
-			      msecs_to_jiffies(SMB_JEITA_POLL_MS));
+	queue_delayed_work(system_freezable_wq, &chip->jeita_work,
+			   msecs_to_jiffies(SMB_JEITA_POLL_MS));
 }
 
 static int smb_power_supply_init(struct power_supply *psy)
@@ -1824,7 +1824,7 @@ static int smb_probe(struct platform_device *pdev)
 		if (rc)
 			return dev_err_probe(chip->dev, rc,
 					     "Failed to init JEITA work\n");
-		schedule_delayed_work(&chip->jeita_work, 0);
+		queue_delayed_work(system_freezable_wq, &chip->jeita_work, 0);
 	}
 	/* Pick up a Type-C current that arrived before */
 	if (READ_ONCE(chip->typec_current_ua))
