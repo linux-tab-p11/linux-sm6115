@@ -673,7 +673,7 @@
 		reg = <0x61>;
 		hid-descr-addr = <0x1>;
 		post-power-on-delay-ms = <100>;
-		interrupts-extended = <&tlmm 96 IRQ_TYPE_EDGE_FALLING>;
+		interrupts-extended = <&tlmm 96 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&pogo_kbd_int>;
 		pinctrl-names = "default";
 		wakeup-source;
