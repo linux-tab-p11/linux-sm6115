@@ -2059,6 +2059,22 @@ out:
 
 		if (retries < MAX_INIT_RETRIES) {
 			bt_dev_warn(hdev, "Retry BT power ON:%d", retries);
+			/*
+			 * A WCN399x that did not answer, as one left powered
+			 * by the bootloader, needs some time after it is
+			 * powered off before it can be powered on again.
+			 */
+			switch (soc_type) {
+			case QCA_WCN3950:
+			case QCA_WCN3988:
+			case QCA_WCN3990:
+			case QCA_WCN3991:
+			case QCA_WCN3998:
+				msleep(1000);
+				break;
+			default:
+				break;
+			}
 			if (hu->serdev) {
 				serdev_device_close(hu->serdev);
 				ret = serdev_device_open(hu->serdev);
