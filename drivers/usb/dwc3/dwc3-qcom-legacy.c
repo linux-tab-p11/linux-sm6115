@@ -490,6 +490,13 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
 
+	/*
+	 * The override is lost when the controller is powered down in
+	 * suspend: without it a gadget never sees VBUS again.
+	 */
+	if (qcom->mode != USB_DR_MODE_HOST && !dwc3_qcom_is_host(qcom))
+		dwc3_qcom_vbus_override_enable(qcom, true);
+
 	qcom->is_suspended = false;
 
 	return 0;
