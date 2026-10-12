@@ -847,3 +847,21 @@
 		};
 	};
 };
+
+/*
+ * Supplies of the WCN3990, shared by its Bluetooth and WLAN sides: the
+ * modem stalls ("DOG detects stalled initialization") if they are switched
+ * by the Bluetooth driver while its WLAN firmware starts. Keep them on,
+ * as the bootloader leaves them.
+ */
+&pm6125_l16 {
+	regulator-always-on;
+};
+
+&pm6125_l17 {
+	regulator-always-on;
+};
+
+&pm6125_l23 {
+	regulator-always-on;
+};
