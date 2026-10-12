@@ -45,6 +45,7 @@
 #define DW9719_INFO			CCI_REG8(0)
 #define DW9719_ID			0xF1
 #define DW9761_ID			0xF4
+#define DW9763_ID			0xF9
 
 #define DW9719_CONTROL			CCI_REG8(2)
 #define DW9719_STANDBY			0x00
@@ -154,6 +155,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 
 		switch (val) {
 		case DW9719_ID:
+		case DW9763_ID:
+			/* The DW9763 has the registers of the DW9719 */
 			dw9719->model = DW9719;
 			dw9719->mode_low_bits = 0x00;
 			dw9719->sac_mode = DW9719_DEFAULT_SAC;
@@ -443,6 +446,7 @@ static const struct i2c_device_id dw9719_id_table[] = {
 	{ .name = "dw9718s", .driver_data = (kernel_ulong_t)DW9718S },
 	{ .name = "dw9719", .driver_data = (kernel_ulong_t)DW9719 },
 	{ .name = "dw9761", .driver_data = (kernel_ulong_t)DW9761 },
+	{ .name = "dw9763", .driver_data = (kernel_ulong_t)DW9719 },
 	{ .name = "dw9800k", .driver_data = (kernel_ulong_t)DW9800K },
 	{ }
 };
@@ -452,6 +456,7 @@ static const struct of_device_id dw9719_of_table[] = {
 	{ .compatible = "dongwoon,dw9718s", .data = (const void *)DW9718S },
 	{ .compatible = "dongwoon,dw9719", .data = (const void *)DW9719 },
 	{ .compatible = "dongwoon,dw9761", .data = (const void *)DW9761 },
+	{ .compatible = "dongwoon,dw9763", .data = (const void *)DW9719 },
 	{ .compatible = "dongwoon,dw9800k", .data = (const void *)DW9800K },
 	{ }
 };
