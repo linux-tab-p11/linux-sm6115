@@ -574,10 +574,25 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
 		 */
 
-		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87))
+		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
 			fdata.device_addr = 0;
-		else
+		} else if (IS_AR50_LITE(inst->core) &&
+			   is_fw_rev_or_older(inst->core, 6, 0, 54)) {
+			/* Older firmware reads the EOS buffer: give it a real one */
+			if (!inst->eos_va)
+				inst->eos_va = dma_alloc_coherent(inst->core->dev,
+								  SZ_4K,
+								  &inst->eos_da,
+								  GFP_KERNEL);
+			if (!inst->eos_va) {
+				ret = -ENOMEM;
+				goto unlock;
+			}
+			fdata.device_addr = inst->eos_da;
+			fdata.alloc_len = SZ_4K;
+		} else {
 			fdata.device_addr = 0xdeadb000;
+		}
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
@@ -1762,6 +1777,9 @@ static int vdec_close(struct file *file)
 	vdec_pm_get(inst);
 	cancel_work_sync(&inst->delayed_process_work);
 	venus_close_common(inst, file);
+	if (inst->eos_va)
+		dma_free_coherent(inst->core->dev, SZ_4K, inst->eos_va,
+				  inst->eos_da);
 	ida_destroy(&inst->dpb_ids);
 	vdec_pm_put(inst, false);
 

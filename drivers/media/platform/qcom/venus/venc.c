@@ -1567,6 +1567,12 @@ static int venc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, core);
 
+	/* Encoding with these firmware versions hangs the whole SoC */
+	if (IS_AR50_LITE(core) && is_fw_rev_or_older(core, 6, 0, 54)) {
+		dev_info(dev, "no encoder with a firmware older than 6.0.55\n");
+		return -ENODEV;
+	}
+
 	if (core->pm_ops->venc_get) {
 		ret = core->pm_ops->venc_get(dev);
 		if (ret)

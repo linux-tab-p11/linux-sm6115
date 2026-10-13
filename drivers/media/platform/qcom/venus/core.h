@@ -467,6 +467,8 @@ struct venus_inst {
 	struct list_head internalbufs;
 	struct list_head registeredbufs;
 	struct list_head delayed_process;
+	void *eos_va;
+	dma_addr_t eos_da;
 	struct work_struct delayed_process_work;
 	bool nonblock;
 
