@@ -239,7 +239,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&mdss_dsi_active>;
 
-		rotation = <180>;
+		rotation = <270>;
 
 		port {
 			panel_in: endpoint {
