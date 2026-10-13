@@ -470,6 +470,20 @@
 		};
 	};
 
+	rpm-master-stats {
+		compatible = "qcom,rpm-master-stats";
+		qcom,rpm-msg-ram = <&apss_master_stats>,
+				   <&mpss_master_stats>,
+				   <&adsp_master_stats>,
+				   <&cdsp_master_stats>,
+				   <&tz_master_stats>;
+		qcom,master-names = "APSS",
+				    "MPSS",
+				    "ADSP",
+				    "CDSP",
+				    "TZ";
+	};
+
 	reserved_memory: reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -1315,8 +1329,28 @@
 			#size-cells = <1>;
 			ranges = <0 0x0 0x045f0000 0x7000>;
 
+			apss_master_stats: sram@150 {
+				reg = <0x150 0x60>;
+			};
+
 			apss_mpm: sram@1b8 {
 				reg = <0x1b8 0x48>;
+			};
+
+			mpss_master_stats: sram@1150 {
+				reg = <0x1150 0x60>;
+			};
+
+			adsp_master_stats: sram@2150 {
+				reg = <0x2150 0x60>;
+			};
+
+			cdsp_master_stats: sram@3150 {
+				reg = <0x3150 0x60>;
+			};
+
+			tz_master_stats: sram@4150 {
+				reg = <0x4150 0x60>;
 			};
 		};
 
