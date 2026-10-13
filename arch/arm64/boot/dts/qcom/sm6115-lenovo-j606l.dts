@@ -275,6 +275,12 @@
 };
 
 /* WLAN.HL.3.2 firmware, as on the other SM6115/QRB4210 boards */
+&venus {
+	firmware-name = "qcom/sm6115/LENOVO/J606L/venus.mdt";
+
+	status = "okay";
+};
+
 &wifi {
 	firmware-name = "qrb4210";
 };
