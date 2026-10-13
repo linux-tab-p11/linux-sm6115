@@ -1679,8 +1679,19 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	}
 
 	qcom_swrm_init(ctrl);
-	wait_for_completion_timeout(&ctrl->enumeration,
-				    msecs_to_jiffies(TIMEOUT_MS));
+	if (!wait_for_completion_timeout(&ctrl->enumeration,
+					 msecs_to_jiffies(TIMEOUT_MS))) {
+		/*
+		 * The controller may hold the interrupt back until one of
+		 * its registers is accessed: it would then be raised by the
+		 * first runtime suspend, when the bus clock is stopped and
+		 * the device that just attached cannot be initialised.
+		 */
+		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS],
+			       &val);
+		wait_for_completion_timeout(&ctrl->enumeration,
+					    msecs_to_jiffies(TIMEOUT_MS));
+	}
 	ret = qcom_swrm_register_dais(ctrl);
 	if (ret)
 		goto err_master_add;
