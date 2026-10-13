@@ -865,6 +865,9 @@
 };
 
 &pm6125_l17 {
+	/* What the vendor kernel asks for the WCN3990 */
+	regulator-min-microvolt = <1304000>;
+	regulator-max-microvolt = <1304000>;
 	regulator-always-on;
 };
 
