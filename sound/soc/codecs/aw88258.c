@@ -7,6 +7,7 @@
  * amplifier up and down with the audio stream.
  */
 
+#include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
@@ -17,6 +18,7 @@
 #include <linux/regmap.h>
 #include <linux/unaligned.h>
 #include <sound/soc.h>
+#include <sound/tlv.h>
 
 #define AW88258_ID_REG			0x00
 #define AW88258_SYSST_REG		0x01
@@ -24,6 +26,7 @@
 #define AW88258_SYSINTM_REG		0x03
 #define AW88258_SYSCTRL_REG		0x04
 #define AW88258_SYSCTRL2_REG		0x05
+#define AW88258_HAGCCFG4_REG		0x0c
 #define AW88258_MAX_REG			0x7f
 
 #define AW88258_CHIP_ID			0x1852
@@ -33,6 +36,10 @@
 #define AW88258_SYSINTM_DEFAULT		0xefbf
 #define AW88258_SYSCTRL_PWDN		BIT(0)
 #define AW88258_SYSCTRL2_HMUTE		BIT(4)
+/* Attenuation: steps of 6 dB in the high nibble, of 0.5 dB in the low one */
+#define AW88258_HAGCCFG4_VOL		GENMASK(15, 8)
+#define AW88258_VOL_STEPS_6DB		12
+#define AW88258_VOL_MAX			191
 
 #define AW88258_FW_NAME			"aw88258_acf.bin"
 
@@ -53,7 +60,23 @@ struct aw88258 {
 	u8 *regs;			/* register list, 4 bytes per entry */
 	size_t regs_len;
 	bool configured;
+	int attenuation;		/* in 0.5 dB steps, negative: as in the ACF */
 };
+
+static unsigned int aw88258_att_to_reg(int att)
+{
+	return FIELD_PREP(AW88258_HAGCCFG4_VOL,
+			  (att / AW88258_VOL_STEPS_6DB) << 4 |
+			  att % AW88258_VOL_STEPS_6DB);
+}
+
+static int aw88258_reg_to_att(unsigned int val)
+{
+	val = FIELD_GET(AW88258_HAGCCFG4_VOL, val);
+
+	return min_t(int, (val >> 4) * AW88258_VOL_STEPS_6DB + (val & 0xf),
+		     AW88258_VOL_MAX);
+}
 
 static const struct regmap_config aw88258_regmap_config = {
 	.reg_bits = 8,
@@ -150,6 +173,12 @@ static int aw88258_configure(struct aw88258 *aw)
 			break;
 		case AW88258_SYSCTRL2_REG:
 			val |= AW88258_SYSCTRL2_HMUTE;
+			break;
+		case AW88258_HAGCCFG4_REG:
+			if (aw->attenuation < 0)
+				aw->attenuation = aw88258_reg_to_att(val);
+			val &= ~AW88258_HAGCCFG4_VOL;
+			val |= aw88258_att_to_reg(aw->attenuation);
 			break;
 		}
 
@@ -248,6 +277,57 @@ static struct snd_soc_dai_driver aw88258_dai = {
 	.ops = &aw88258_dai_ops,
 };
 
+static int aw88258_volume_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct aw88258 *aw = snd_soc_component_get_drvdata(component);
+
+	mutex_lock(&aw->lock);
+	ucontrol->value.integer.value[0] =
+		AW88258_VOL_MAX - max(aw->attenuation, 0);
+	mutex_unlock(&aw->lock);
+
+	return 0;
+}
+
+static int aw88258_volume_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct aw88258 *aw = snd_soc_component_get_drvdata(component);
+	long val = ucontrol->value.integer.value[0];
+	int att, ret = 0;
+
+	if (val < 0 || val > AW88258_VOL_MAX)
+		return -EINVAL;
+
+	att = AW88258_VOL_MAX - val;
+
+	mutex_lock(&aw->lock);
+	if (att != aw->attenuation) {
+		aw->attenuation = att;
+		if (aw->configured)
+			ret = regmap_update_bits(aw->regmap,
+						 AW88258_HAGCCFG4_REG,
+						 AW88258_HAGCCFG4_VOL,
+						 aw88258_att_to_reg(att));
+		if (!ret)
+			ret = 1;
+	}
+	mutex_unlock(&aw->lock);
+
+	return ret;
+}
+
+static const DECLARE_TLV_DB_SCALE(aw88258_volume_tlv, -9550, 50, 0);
+
+static const struct snd_kcontrol_new aw88258_controls[] = {
+	SOC_SINGLE_EXT_TLV("Playback Volume", SND_SOC_NOPM, 0, AW88258_VOL_MAX,
+			   0, aw88258_volume_get, aw88258_volume_put,
+			   aw88258_volume_tlv),
+};
+
 static const struct snd_soc_dapm_widget aw88258_widgets[] = {
 	SND_SOC_DAPM_AIF_IN("AIF IN", "Playback", 0, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_OUTPUT("SPK"),
@@ -258,6 +338,8 @@ static const struct snd_soc_dapm_route aw88258_routes[] = {
 };
 
 static const struct snd_soc_component_driver aw88258_component = {
+	.controls = aw88258_controls,
+	.num_controls = ARRAY_SIZE(aw88258_controls),
 	.dapm_widgets = aw88258_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(aw88258_widgets),
 	.dapm_routes = aw88258_routes,
@@ -279,6 +361,7 @@ static int aw88258_probe(struct i2c_client *client)
 
 	aw->dev = dev;
 	mutex_init(&aw->lock);
+	aw->attenuation = -1;
 	i2c_set_clientdata(client, aw);
 
 	aw->regmap = devm_regmap_init_i2c(client, &aw88258_regmap_config);
