@@ -43,6 +43,24 @@
 #define OV8856_OTP_LOAD_CTRL		0x3d81
 #define OV8856_OTP_MODE_AUTO		0x00
 #define OV8856_OTP_LOAD_CTRL_ENABLE	BIT(0)
+#define OV8856_OTP_MODE_MANUAL		0xc0
+#define OV8856_OTP_START		0x3d88
+#define OV8856_OTP_END			0x3d8a
+#define OV8856_OTP_DPC_ENABLE		BIT(3)
+
+/*
+ * Lens shading calibration written in the OTP by the module maker: two
+ * groups, each made of a flag byte (bits 7:6 = 01 when valid), the values
+ * of the 240 lens correction registers and a checksum.
+ */
+#define OV8856_OTP_LSC_FIRST		0x702a
+#define OV8856_OTP_LSC_LAST		0x720d
+#define OV8856_OTP_LSC_GROUP_SIZE	242
+#define OV8856_OTP_GROUP_VALID		0x40
+#define OV8856_LSC_SIZE			240
+#define OV8856_REG_LSC			0x5900
+#define OV8856_REG_ISP_CTRL0		0x5000
+#define OV8856_ISP_LSC_ENABLE		BIT(5)
 
 /* vertical-timings from sensor */
 #define OV8856_REG_VTS			0x380e
@@ -1449,6 +1467,11 @@ struct ov8856 {
 
 	/* True if the device has been identified */
 	bool identified;
+
+	/* True once the OTP has been looked at for a lens shading table */
+	bool otp_read;
+	bool has_lsc;
+	u8 lsc[OV8856_LSC_SIZE];
 };
 
 struct ov8856_lane_cfg {
@@ -1710,6 +1733,97 @@ static int ov8856_identify_module(struct ov8856 *ov8856)
 	ov8856->identified = true;
 
 	return 0;
+}
+
+static int ov8856_read_otp_lsc(struct ov8856 *ov8856)
+{
+	u8 otp[OV8856_OTP_LSC_LAST - OV8856_OTP_LSC_FIRST + 1];
+	unsigned int i, g, sum;
+	u32 isp_ctrl1, val;
+	int ret;
+
+	ret = ov8856_read_reg(ov8856, OV8856_REG_FLIP_OPT_2,
+			      OV8856_REG_VALUE_08BIT, &isp_ctrl1);
+	if (ret)
+		return ret;
+
+	ret = ov8856_write_reg(ov8856, OV8856_REG_FLIP_OPT_2,
+			       OV8856_REG_VALUE_08BIT,
+			       isp_ctrl1 & ~OV8856_OTP_DPC_ENABLE);
+	ret = ret ?: ov8856_write_reg(ov8856, OV8856_OTP_MODE_CTRL,
+				      OV8856_REG_VALUE_08BIT,
+				      OV8856_OTP_MODE_MANUAL);
+	ret = ret ?: ov8856_write_reg(ov8856, OV8856_OTP_START,
+				      OV8856_REG_VALUE_16BIT,
+				      OV8856_OTP_LSC_FIRST);
+	ret = ret ?: ov8856_write_reg(ov8856, OV8856_OTP_END,
+				      OV8856_REG_VALUE_16BIT,
+				      OV8856_OTP_LSC_LAST);
+	ret = ret ?: ov8856_write_reg(ov8856, OV8856_OTP_LOAD_CTRL,
+				      OV8856_REG_VALUE_08BIT,
+				      OV8856_OTP_LOAD_CTRL_ENABLE);
+	if (ret)
+		goto out;
+
+	usleep_range(10000, 11000);
+
+	for (i = 0; i < sizeof(otp); i++) {
+		ret = ov8856_read_reg(ov8856, OV8856_OTP_LSC_FIRST + i,
+				      OV8856_REG_VALUE_08BIT, &val);
+		if (ret)
+			goto out;
+		otp[i] = val;
+	}
+
+	for (g = 0; g < 2; g++) {
+		u8 *grp = otp + g * OV8856_OTP_LSC_GROUP_SIZE;
+
+		if ((grp[0] & 0xc0) != OV8856_OTP_GROUP_VALID)
+			continue;
+
+		for (i = 0, sum = 0; i < OV8856_LSC_SIZE; i++)
+			sum += grp[1 + i];
+		if (sum % 255 + 1 != grp[1 + OV8856_LSC_SIZE]) {
+			dev_warn(ov8856->dev,
+				 "bad checksum in OTP lens shading group %u\n", g);
+			continue;
+		}
+
+		memcpy(ov8856->lsc, grp + 1, OV8856_LSC_SIZE);
+		ov8856->has_lsc = true;
+		dev_dbg(ov8856->dev, "using OTP lens shading group %u\n", g);
+		break;
+	}
+
+out:
+	if (ov8856_write_reg(ov8856, OV8856_REG_FLIP_OPT_2,
+			     OV8856_REG_VALUE_08BIT, isp_ctrl1))
+		ret = ret ?: -EIO;
+
+	return ret;
+}
+
+static int ov8856_apply_lsc(struct ov8856 *ov8856)
+{
+	unsigned int i;
+	u32 val;
+	int ret;
+
+	for (i = 0; i < OV8856_LSC_SIZE; i++) {
+		ret = ov8856_write_reg(ov8856, OV8856_REG_LSC + i,
+				       OV8856_REG_VALUE_08BIT, ov8856->lsc[i]);
+		if (ret)
+			return ret;
+	}
+
+	ret = ov8856_read_reg(ov8856, OV8856_REG_ISP_CTRL0,
+			      OV8856_REG_VALUE_08BIT, &val);
+	if (ret)
+		return ret;
+
+	return ov8856_write_reg(ov8856, OV8856_REG_ISP_CTRL0,
+				OV8856_REG_VALUE_08BIT,
+				val | OV8856_ISP_LSC_ENABLE);
 }
 
 static int ov8856_update_digital_gain(struct ov8856 *ov8856, u32 d_gain)
@@ -2031,11 +2145,36 @@ static int ov8856_start_streaming(struct ov8856 *ov8856)
 	if (ret)
 		return ret;
 
+	if (ov8856->has_lsc) {
+		ret = ov8856_apply_lsc(ov8856);
+		if (ret) {
+			dev_err(ov8856->dev, "failed to set lens shading");
+			return ret;
+		}
+	}
+
 	ret = ov8856_write_reg(ov8856, OV8856_REG_MODE_SELECT,
 			       OV8856_REG_VALUE_08BIT, OV8856_MODE_STREAMING);
 	if (ret) {
 		dev_err(ov8856->dev, "failed to set stream");
 		return ret;
+	}
+
+	/*
+	 * The OTP can only be loaded while streaming, so the first frames of
+	 * the first stream are not corrected.
+	 */
+	if (!ov8856->otp_read) {
+		ov8856->otp_read = true;
+		ret = ov8856_read_otp_lsc(ov8856);
+		if (ret)
+			dev_warn(ov8856->dev,
+				 "failed to read the OTP: %d\n", ret);
+		else if (ov8856->has_lsc)
+			ret = ov8856_apply_lsc(ov8856);
+		if (ret)
+			dev_warn(ov8856->dev,
+				 "failed to set lens shading: %d\n", ret);
 	}
 
 	return 0;
