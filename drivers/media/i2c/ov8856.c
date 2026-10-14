@@ -146,6 +146,10 @@ struct ov8856_link_freq_config {
 	const struct ov8856_reg_list reg_list;
 };
 
+/* Active pixel array, as read out by the full resolution modes */
+#define OV8856_PIXEL_ARRAY_WIDTH	3280
+#define OV8856_PIXEL_ARRAY_HEIGHT	2464
+
 struct ov8856_mode {
 	/* Frame width in pixels */
 	u32 width;
@@ -173,6 +177,9 @@ struct ov8856_mode {
 
 	/* Default MEDIA_BUS_FMT for this mode */
 	u32 default_mbus_index;
+
+	/* Area of the pixel array read out, before binning */
+	struct v4l2_rect crop;
 };
 
 struct ov8856_mipi_data_rates {
@@ -1513,6 +1520,12 @@ static const struct ov8856_lane_cfg lane_cfg_2 = {
 		.link_freq_index = 0,
 		.data_lanes = 2,
 		.default_mbus_index = OV8856_MEDIA_BUS_FMT_SGRBG10_1X10,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 3280,
+			.height = 2464,
+		},
 	},
 	{
 		.width = 1640,
@@ -1528,6 +1541,12 @@ static const struct ov8856_lane_cfg lane_cfg_2 = {
 		.link_freq_index = 1,
 		.data_lanes = 2,
 		.default_mbus_index = OV8856_MEDIA_BUS_FMT_SGRBG10_1X10,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 3280,
+			.height = 2464,
+		},
 	}}
 };
 
@@ -1564,6 +1583,12 @@ static const struct ov8856_lane_cfg lane_cfg_4 = {
 			.link_freq_index = 0,
 			.data_lanes = 4,
 			.default_mbus_index = OV8856_MEDIA_BUS_FMT_SGRBG10_1X10,
+			.crop = {
+				.left = 0,
+				.top = 0,
+				.width = 3280,
+				.height = 2464,
+			},
 		},
 		{
 			.width = 1640,
@@ -1579,6 +1604,12 @@ static const struct ov8856_lane_cfg lane_cfg_4 = {
 			.link_freq_index = 1,
 			.data_lanes = 4,
 			.default_mbus_index = OV8856_MEDIA_BUS_FMT_SGRBG10_1X10,
+			.crop = {
+				.left = 0,
+				.top = 0,
+				.width = 3280,
+				.height = 2464,
+			},
 		},
 		{
 			.width = 3264,
@@ -1594,6 +1625,12 @@ static const struct ov8856_lane_cfg lane_cfg_4 = {
 			.link_freq_index = 0,
 			.data_lanes = 4,
 			.default_mbus_index = OV8856_MEDIA_BUS_FMT_SBGGR10_1X10,
+			.crop = {
+				.left = 8,
+				.top = 8,
+				.width = 3264,
+				.height = 2448,
+			},
 		},
 		{
 			.width = 1632,
@@ -1609,6 +1646,12 @@ static const struct ov8856_lane_cfg lane_cfg_4 = {
 			.link_freq_index = 1,
 			.data_lanes = 4,
 			.default_mbus_index = OV8856_MEDIA_BUS_FMT_SBGGR10_1X10,
+			.crop = {
+				.left = 8,
+				.top = 8,
+				.width = 3264,
+				.height = 2448,
+			},
 		}}
 };
 
@@ -2339,6 +2382,43 @@ static int ov8856_get_format(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int ov8856_get_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *sd_state,
+				struct v4l2_subdev_selection *sel)
+{
+	struct ov8856 *ov8856 = to_ov8856(sd);
+	const struct ov8856_mode *mode;
+	struct v4l2_mbus_framefmt *fmt;
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		mutex_lock(&ov8856->mutex);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY) {
+			fmt = v4l2_subdev_state_get_format(sd_state, sel->pad);
+			mode = v4l2_find_nearest_size(ov8856->priv_lane->supported_modes,
+						      ov8856->modes_size,
+						      width, height,
+						      fmt->width, fmt->height);
+		} else {
+			mode = ov8856->cur_mode;
+		}
+		sel->r = mode->crop;
+		mutex_unlock(&ov8856->mutex);
+		return 0;
+
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = OV8856_PIXEL_ARRAY_WIDTH;
+		sel->r.height = OV8856_PIXEL_ARRAY_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static int ov8856_enum_mbus_code(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_mbus_code_enum *code)
@@ -2396,6 +2476,7 @@ static const struct v4l2_subdev_pad_ops ov8856_pad_ops = {
 	.get_fmt = ov8856_get_format,
 	.enum_mbus_code = ov8856_enum_mbus_code,
 	.enum_frame_size = ov8856_enum_frame_size,
+	.get_selection = ov8856_get_selection,
 };
 
 static const struct v4l2_subdev_ops ov8856_subdev_ops = {
