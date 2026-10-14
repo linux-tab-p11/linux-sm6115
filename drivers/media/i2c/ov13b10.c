@@ -100,6 +100,10 @@ struct ov13b10_link_freq_config {
 };
 
 /* Mode : resolution and related config&values */
+/* Active pixel array, as read out by the full resolution mode */
+#define OV13B10_PIXEL_ARRAY_WIDTH	4208
+#define OV13B10_PIXEL_ARRAY_HEIGHT	3120
+
 struct ov13b10_mode {
 	/* Frame width */
 	u32 width;
@@ -115,6 +119,9 @@ struct ov13b10_mode {
 
 	/* Pixels per line in current mode */
 	u32 ppl;
+
+	/* Area of the pixel array read out, before binning */
+	struct v4l2_rect crop;
 
 	/* Default register values */
 	struct ov13b10_reg_list reg_list;
@@ -612,6 +619,12 @@ static const struct ov13b10_mode supported_4_lanes_modes[] = {
 	{
 		.width = 4208,
 		.height = 3120,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 4208,
+			.height = 3120,
+		},
 		.vts_def = OV13B10_VTS_30FPS,
 		.vts_min = OV13B10_VTS_30FPS,
 		.ppl = 4704,
@@ -624,6 +637,12 @@ static const struct ov13b10_mode supported_4_lanes_modes[] = {
 	{
 		.width = 4160,
 		.height = 3120,
+		.crop = {
+			.left = 24,
+			.top = 0,
+			.width = 4160,
+			.height = 3120,
+		},
 		.vts_def = OV13B10_VTS_30FPS,
 		.vts_min = OV13B10_VTS_30FPS,
 		.ppl = 4704,
@@ -636,6 +655,12 @@ static const struct ov13b10_mode supported_4_lanes_modes[] = {
 	{
 		.width = 4160,
 		.height = 2340,
+		.crop = {
+			.left = 24,
+			.top = 390,
+			.width = 4160,
+			.height = 2340,
+		},
 		.vts_def = OV13B10_VTS_30FPS,
 		.vts_min = OV13B10_VTS_30FPS,
 		.ppl = 4704,
@@ -648,6 +673,12 @@ static const struct ov13b10_mode supported_4_lanes_modes[] = {
 	{
 		.width = 2104,
 		.height = 1560,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 4208,
+			.height = 3120,
+		},
 		.vts_def = OV13B10_VTS_60FPS,
 		.vts_min = OV13B10_VTS_60FPS,
 		.ppl = 4704,
@@ -660,6 +691,12 @@ static const struct ov13b10_mode supported_4_lanes_modes[] = {
 	{
 		.width = 2080,
 		.height = 1170,
+		.crop = {
+			.left = 24,
+			.top = 392,
+			.width = 4160,
+			.height = 2340,
+		},
 		.vts_def = OV13B10_VTS_60FPS,
 		.vts_min = OV13B10_VTS_60FPS,
 		.ppl = 4704,
@@ -672,6 +709,12 @@ static const struct ov13b10_mode supported_4_lanes_modes[] = {
 	{
 		.width = 1364,
 		.height = 768,
+		.crop = {
+			.left = 740,
+			.top = 836,
+			.width = 2728,
+			.height = 1536,
+		},
 		.vts_def = OV13B10_VTS_120FPS,
 		.vts_min = OV13B10_VTS_120FPS,
 		.link_freq_index = OV13B10_LINK_FREQ_INDEX_0,
@@ -688,6 +731,12 @@ static const struct ov13b10_mode supported_2_lanes_modes[] = {
 	{
 		.width = 2104,
 		.height = 1560,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 4208,
+			.height = 3120,
+		},
 		.vts_def = OV13B10_VTS_60FPS,
 		.vts_min = OV13B10_VTS_60FPS,
 		.link_freq_index = OV13B10_LINK_FREQ_INDEX_0,
@@ -1077,6 +1126,43 @@ static int ov13b10_enum_frame_size(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int ov13b10_get_selection(struct v4l2_subdev *sd,
+				 struct v4l2_subdev_state *sd_state,
+				 struct v4l2_subdev_selection *sel)
+{
+	struct ov13b10 *ov13b = to_ov13b10(sd);
+	const struct ov13b10_mode *mode;
+	struct v4l2_mbus_framefmt *fmt;
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		mutex_lock(&ov13b->mutex);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY) {
+			fmt = v4l2_subdev_state_get_format(sd_state, sel->pad);
+			mode = v4l2_find_nearest_size(ov13b->supported_modes,
+						      ov13b->supported_modes_num,
+						      width, height,
+						      fmt->width, fmt->height);
+		} else {
+			mode = ov13b->cur_mode;
+		}
+		sel->r = mode->crop;
+		mutex_unlock(&ov13b->mutex);
+		return 0;
+
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = OV13B10_PIXEL_ARRAY_WIDTH;
+		sel->r.height = OV13B10_PIXEL_ARRAY_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static void ov13b10_update_pad_format(const struct ov13b10_mode *mode,
 				      struct v4l2_subdev_format *fmt)
 {
@@ -1343,6 +1429,7 @@ static const struct v4l2_subdev_pad_ops ov13b10_pad_ops = {
 	.get_fmt = ov13b10_get_pad_format,
 	.set_fmt = ov13b10_set_pad_format,
 	.enum_frame_size = ov13b10_enum_frame_size,
+	.get_selection = ov13b10_get_selection,
 };
 
 static const struct v4l2_subdev_ops ov13b10_subdev_ops = {
