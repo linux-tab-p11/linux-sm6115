@@ -341,7 +341,7 @@
 		dovdd-supply = <&pm6125_l9>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <180>;
 		lens-focus = <&cam_rear_lens>;
 
 		port {
@@ -374,7 +374,7 @@
 		dovdd-supply = <&pm6125_l9>;
 
 		orientation = <0>;
-		rotation = <270>;
+		rotation = <0>;
 
 		port {
 			cam_front_ep: endpoint {
