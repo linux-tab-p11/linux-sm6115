@@ -453,12 +453,14 @@ static int venus_probe(struct platform_device *pdev)
 	pm_runtime_enable(dev);
 
 	ret = pm_runtime_get_sync(dev);
-	if (ret < 0)
+	if (ret < 0) {
+		pm_runtime_put_noidle(dev);
 		goto err_runtime_disable;
+	}
 
 	ret = venus_firmware_init(core);
 	if (ret)
-		goto err_runtime_disable;
+		goto err_runtime_put;
 
 	ret = venus_boot(core);
 	if (ret)
@@ -518,8 +520,10 @@ err_venus_shutdown:
 	venus_shutdown(core);
 err_firmware_deinit:
 	venus_firmware_deinit(core);
+err_runtime_put:
+	/* Power the core off again, or its clocks and domains stay on */
+	pm_runtime_put_sync(dev);
 err_runtime_disable:
-	pm_runtime_put_noidle(dev);
 	pm_runtime_disable(dev);
 	pm_runtime_set_suspended(dev);
 	v4l2_device_unregister(&core->v4l2_dev);
