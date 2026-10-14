@@ -347,15 +347,30 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 {
 	struct qrtr_hdr_v1 *hdr;
 	size_t len = skb->len;
+	bool hello_sent;
 	int rc, confirm_rx;
 
 	mutex_lock(&node->ep_lock);
-	if (!node->hello_sent && type != QRTR_TYPE_HELLO) {
-		mutex_unlock(&node->ep_lock);
-		kfree_skb(skb);
-		return -EAGAIN;
-	}
+	hello_sent = node->hello_sent;
 	mutex_unlock(&node->ep_lock);
+	if (!hello_sent && type != QRTR_TYPE_HELLO) {
+		/*
+		 * The HELLO is sent from a work item: when a packet for the
+		 * node is ready before it ran, as the name server's answer to
+		 * the remote's own HELLO, send the HELLO now instead of
+		 * dropping the packet.
+		 */
+		mod_delayed_work(system_wq, &node->say_hello, 0);
+		flush_delayed_work(&node->say_hello);
+
+		mutex_lock(&node->ep_lock);
+		hello_sent = node->hello_sent;
+		mutex_unlock(&node->ep_lock);
+		if (!hello_sent) {
+			kfree_skb(skb);
+			return -EAGAIN;
+		}
+	}
 
 	confirm_rx = qrtr_tx_wait(node, to->sq_node, to->sq_port, type);
 	if (confirm_rx < 0) {
