@@ -3,9 +3,12 @@
  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
  * Copyright (C) 2017 Linaro Ltd.
  */
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/of_device.h>
+#include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/kernel.h>
 #include <media/videobuf2-dma-contig.h>
@@ -36,7 +39,174 @@ struct intbuf {
 	unsigned long attrs;
 	enum dpb_buf_owner owned_by;
 	u32 dpb_out_tag;
+	/* Device that allocated the buffer, if not the core one */
+	struct device *dev;
+	/* Memory given to the content protection non-pixel VM, if any */
+	phys_addr_t cp_phys;
+	u64 cp_perms;
 };
+
+/*
+ * AR50_LITE firmware older than 6.0.55 reaches the encoder persist buffer
+ * through the stream IDs of the content protection non-pixel context bank,
+ * whatever its address: the vendor driver allocates it there, from memory
+ * assigned to the CP non-pixel VM. Anywhere else the SMMU faults on the first
+ * frame and the secure world resets the SoC.
+ */
+static bool intbuf_needs_nonpixel(struct venus_inst *inst, u32 type)
+{
+	struct venus_core *core = inst->core;
+
+	return IS_AR50_LITE(core) && is_fw_rev_or_older(core, 6, 0, 54) &&
+	       inst->session_type == VIDC_SESSION_TYPE_ENC &&
+	       type == HFI_BUFFER_INTERNAL_PERSIST &&
+	       core->res->cp_nonpixel_size;
+}
+
+/*
+ * Give the buffer to the non-pixel content protection VM, as the vendor
+ * driver allocates it from memory assigned to that VM. The CPU never
+ * accesses it.
+ */
+static int intbuf_assign_nonpixel(struct venus_core *core, struct intbuf *buf)
+{
+	struct qcom_scm_vmperm perms[] = {
+		{ QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_RW },
+	};
+	struct sg_table sgt;
+	int ret;
+
+	ret = dma_get_sgtable_attrs(buf->dev, &sgt, buf->va, buf->da,
+				    buf->size, buf->attrs);
+	if (ret)
+		return ret;
+	if (sgt.orig_nents != 1) {
+		dev_err(core->dev, "persist buffer in %u pieces\n", sgt.orig_nents);
+		sg_free_table(&sgt);
+		return -EINVAL;
+	}
+	buf->cp_phys = sg_phys(sgt.sgl);
+	sg_free_table(&sgt);
+
+	buf->cp_perms = BIT(QCOM_SCM_VMID_HLOS);
+	ret = qcom_scm_assign_mem(buf->cp_phys, PAGE_ALIGN(buf->size),
+				  &buf->cp_perms, perms, ARRAY_SIZE(perms));
+	if (ret) {
+		dev_err(core->dev, "assigning %pa to the CP non-pixel VM: %d\n",
+			&buf->cp_phys, ret);
+		buf->cp_phys = 0;
+		return ret;
+	}
+
+	dev_dbg(core->dev, "persist buffer %pa assigned to the CP non-pixel VM\n",
+		&buf->cp_phys);
+	return 0;
+}
+
+static void intbuf_free(struct venus_core *core, struct intbuf *buf)
+{
+	struct qcom_scm_vmperm hlos = { QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX };
+	struct device *dev = buf->dev ? buf->dev : core->dev;
+
+	/* Memory still shared with another VM must not go back to the system */
+	if (buf->cp_phys &&
+	    qcom_scm_assign_mem(buf->cp_phys, PAGE_ALIGN(buf->size),
+				&buf->cp_perms, &hlos, 1)) {
+		dev_err(core->dev, "cannot take the persist buffer back, leaking it\n");
+		return;
+	}
+	dma_free_attrs(dev, buf->size, buf->va, buf->da, buf->attrs);
+}
+
+/*
+ * The firmware reaches the non-pixel buffers through stream IDs of their own,
+ * which need a context bank of their own whose page tables the hypervisor
+ * lets the CP non-pixel VM read: create the device of the "non-pixel" child
+ * node at the first use, its addresses limited to the non-pixel range.
+ */
+static struct device *venus_nonpixel_dev(struct venus_core *core)
+{
+	const struct venus_resources *res = core->res;
+	u64 limit = (u64)res->cp_nonpixel_start + res->cp_nonpixel_size - 1;
+	struct platform_device_info info = {};
+	struct platform_device *pdev;
+	struct device_node *np;
+	int ret;
+
+	if (core->nonpixel_dev)
+		return core->nonpixel_dev;
+
+	np = of_get_child_by_name(core->dev->of_node, "non-pixel");
+	if (!np)
+		return NULL;
+
+	info.fwnode = &np->fwnode;
+	info.parent = core->dev;
+	info.name = np->name;
+	info.dma_mask = limit;
+
+	pdev = platform_device_register_full(&info);
+	if (IS_ERR(pdev)) {
+		of_node_put(np);
+		return NULL;
+	}
+	pdev->dev.of_node = np;
+
+	ret = of_dma_configure(&pdev->dev, np, true);
+	if (!ret)
+		ret = dma_set_mask_and_coherent(&pdev->dev, limit);
+	if (ret) {
+		dev_err(core->dev, "cannot set up the non-pixel device (%d)\n", ret);
+		platform_device_unregister(pdev);
+		return NULL;
+	}
+
+	core->nonpixel_dev = &pdev->dev;
+	return core->nonpixel_dev;
+}
+
+/* Allocate the buffer in the non-pixel context bank and range */
+static void *intbuf_alloc_nonpixel(struct venus_inst *inst, struct intbuf *buf)
+{
+	struct venus_core *core = inst->core;
+	const struct venus_resources *res = core->res;
+	struct device *dev = venus_nonpixel_dev(core);
+	void *va;
+	int ret;
+
+	if (!dev) {
+		dev_err(core->dev, "no non-pixel device for the persist buffer\n");
+		return NULL;
+	}
+
+	/* Contiguous, to be assigned in one call */
+	buf->dev = dev;
+	buf->attrs |= DMA_ATTR_FORCE_CONTIGUOUS;
+	va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL, buf->attrs);
+	if (!va) {
+		dev_err(core->dev, "cannot allocate the persist buffer\n");
+		return NULL;
+	}
+
+	if (buf->da < res->cp_nonpixel_start) {
+		dev_err(core->dev, "persist buffer at %pad, below the non-pixel range\n",
+			&buf->da);
+		dma_free_attrs(dev, buf->size, va, buf->da, buf->attrs);
+		return NULL;
+	}
+
+	dev_dbg(core->dev, "encoder persist buffer at %pad\n", &buf->da);
+
+	buf->va = va;
+	ret = intbuf_assign_nonpixel(core, buf);
+	if (ret) {
+		dev_err(core->dev, "cannot give the persist buffer to the VM (%d)\n", ret);
+		dma_free_attrs(dev, buf->size, va, buf->da, buf->attrs);
+		return NULL;
+	}
+
+	return va;
+}
 
 bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt)
 {
@@ -258,8 +428,11 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 		buf->size = bufreq.size;
 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
 			     DMA_ATTR_NO_KERNEL_MAPPING;
-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
-					  buf->attrs);
+		if (intbuf_needs_nonpixel(inst, buf->type))
+			buf->va = intbuf_alloc_nonpixel(inst, buf);
+		else
+			buf->va = dma_alloc_attrs(dev, buf->size, &buf->da,
+						  GFP_KERNEL, buf->attrs);
 		if (!buf->va) {
 			ret = -ENOMEM;
 			goto fail;
@@ -283,7 +456,7 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 	return 0;
 
 dma_free:
-	dma_free_attrs(dev, buf->size, buf->va, buf->da, buf->attrs);
+	intbuf_free(core, buf);
 fail:
 	kfree(buf);
 	return ret;
@@ -305,8 +478,7 @@ static int intbufs_unset_buffers(struct venus_inst *inst)
 		ret = hfi_session_unset_buffers(inst, &bd);
 
 		list_del_init(&buf->list);
-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
-			       buf->attrs);
+		intbuf_free(inst->core, buf);
 		kfree(buf);
 	}
 
