@@ -430,6 +430,118 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ }
 };
 
+/*
+ * Context banks serving the stream IDs of a protected VM (such as the content
+ * protection VMs of the video core) are only accepted by the hypervisor when
+ * their page tables are readable by that VM: share every page table page with
+ * it, as the downstream kernels do for their "secure" domains.
+ */
+/* Allocate a zeroed page and share it with the VM: may sleep */
+static void *qcom_smmu_vm_page_new(struct arm_smmu_domain *smmu_domain)
+{
+	struct qcom_scm_vmperm perms[] = {
+		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
+		{ smmu_domain->vmid, QCOM_SCM_PERM_READ },
+	};
+	u64 src = BIT(QCOM_SCM_VMID_HLOS);
+	void *page;
+	int ret;
+
+	page = alloc_pages_exact(PAGE_SIZE, GFP_KERNEL | __GFP_ZERO);
+	if (!page)
+		return NULL;
+
+	ret = qcom_scm_assign_mem(virt_to_phys(page), PAGE_SIZE, &src, perms,
+				  ARRAY_SIZE(perms));
+	if (ret) {
+		dev_err(smmu_domain->smmu->dev,
+			"cannot share a page table with VM %u: %d\n",
+			smmu_domain->vmid, ret);
+		free_pages_exact(page, PAGE_SIZE);
+		return NULL;
+	}
+
+	return page;
+}
+
+static void *qcom_smmu_vm_pgtable_alloc(void *cookie, size_t size, gfp_t gfp)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	unsigned long flags;
+	void *page = NULL;
+
+	/* Table levels with this format fit in a page */
+	if (WARN_ON(size > PAGE_SIZE))
+		return NULL;
+
+	spin_lock_irqsave(&smmu_domain->vm_pool_lock, flags);
+	if (smmu_domain->vm_pool_count)
+		page = smmu_domain->vm_pool[--smmu_domain->vm_pool_count];
+	spin_unlock_irqrestore(&smmu_domain->vm_pool_lock, flags);
+
+	if (page) {
+		memset(page, 0, PAGE_SIZE);
+		return page;
+	}
+
+	/* Assigning memory to a VM may sleep */
+	if (!gfpflags_allow_blocking(gfp)) {
+		dev_err_ratelimited(smmu_domain->smmu->dev,
+				    "page tables of VM %u exhausted\n",
+				    smmu_domain->vmid);
+		return NULL;
+	}
+
+	return qcom_smmu_vm_page_new(smmu_domain);
+}
+
+static void qcom_smmu_vm_pgtable_free(void *cookie, void *pages, size_t size)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	unsigned long flags;
+
+	/*
+	 * Keep the page for later: giving it back to HLOS may sleep, and a
+	 * page the VM can still read must not go back to the system.
+	 */
+	spin_lock_irqsave(&smmu_domain->vm_pool_lock, flags);
+	if (smmu_domain->vm_pool_count < ARRAY_SIZE(smmu_domain->vm_pool))
+		smmu_domain->vm_pool[smmu_domain->vm_pool_count++] = pages;
+	else
+		dev_warn_ratelimited(smmu_domain->smmu->dev,
+				     "leaking a page table of VM %u\n",
+				     smmu_domain->vmid);
+	spin_unlock_irqrestore(&smmu_domain->vm_pool_lock, flags);
+}
+
+static void qcom_smmu_init_vm_pgtables(struct arm_smmu_domain *smmu_domain,
+				       struct io_pgtable_cfg *pgtbl_cfg,
+				       struct device *dev)
+{
+	u32 vmid;
+
+	if (!dev || !dev->of_node ||
+	    of_property_read_u32(dev->of_node, "qcom,iommu-vmid", &vmid))
+		return;
+
+	smmu_domain->vmid = vmid;
+	spin_lock_init(&smmu_domain->vm_pool_lock);
+
+	/* Fill the pool now, mappings may need tables from atomic context */
+	while (smmu_domain->vm_pool_count < ARRAY_SIZE(smmu_domain->vm_pool) / 2) {
+		void *page = qcom_smmu_vm_page_new(smmu_domain);
+
+		if (!page)
+			break;
+		smmu_domain->vm_pool[smmu_domain->vm_pool_count++] = page;
+	}
+
+	pgtbl_cfg->alloc = qcom_smmu_vm_pgtable_alloc;
+	pgtbl_cfg->free = qcom_smmu_vm_pgtable_free;
+	dev_dbg(dev, "page tables shared with VM %u, %u pages ready\n", vmid,
+		 smmu_domain->vm_pool_count);
+}
+
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
@@ -444,6 +556,8 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 
 	if (client_match)
 		qcom_smmu_set_actlr_dev(dev, smmu, cbndx, client_match);
+
+	qcom_smmu_init_vm_pgtables(smmu_domain, pgtbl_cfg, dev);
 
 	return 0;
 }
