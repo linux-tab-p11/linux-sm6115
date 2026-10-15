@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/everest,es7210.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Everest ES7210 four channel analog to digital converter
+
+maintainers:
+  - Daniele Baracchi <daniele.baracchi@gmail.com>
+
+description:
+  The ES7210 converts up to four microphones and sends them over I2S or TDM,
+  as a clock consumer. It is controlled over I2C.
+
+allOf:
+  - $ref: dai-common.yaml#
+
+properties:
+  compatible:
+    const: everest,es7210
+
+  reg:
+    maxItems: 1
+
+  vdd-supply: true
+
+  '#sound-dai-cells':
+    const: 0
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        audio-codec@40 {
+            compatible = "everest,es7210";
+            reg = <0x40>;
+            sound-name-prefix = "ES7210";
+        };
+    };
