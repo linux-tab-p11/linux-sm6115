@@ -336,6 +336,14 @@
 	firmware-name = "qcom/sm6115/LENOVO/J606L/cdsp.mdt";
 };
 
+/* IP accelerator for mobile data; the hypervisor lets the AP load its GSI */
+&ipa {
+	qcom,gsi-loader = "self";
+	firmware-name = "qcom/sm6115/LENOVO/J606L/ipa_fws.mdt";
+
+	status = "okay";
+};
+
 &remoteproc_mpss {
 	firmware-name = "qcom/sm6115/LENOVO/J606L/modem.mdt";
 };
