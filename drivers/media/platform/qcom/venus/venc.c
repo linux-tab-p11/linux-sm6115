@@ -687,6 +687,18 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * The timestamps of the encoder input buffers are opaque to V4L2, and
+	 * applications such as GStreamer store frame numbers there: have the
+	 * rate control derive the frame durations from the frame rate instead,
+	 * or it may grant a whole second of bits to every frame.
+	 */
+	ptype = HFI_PROPERTY_PARAM_VENC_DISABLE_RC_TIMESTAMP;
+	en.enable = 1;
+	ret = hfi_session_set_property(inst, ptype, &en);
+	if (ret)
+		dev_dbg(inst->core->dev_enc, "cannot ignore the timestamps (%d)\n", ret);
+
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_H264) {
 		struct hfi_h264_vui_timing_info info;
 		struct hfi_h264_entropy_control entropy;
