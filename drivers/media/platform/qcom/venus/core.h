@@ -35,6 +35,7 @@
 #define VENUS_NP_RESERVE_IOVA_SIZE	0x25800000
 
 extern int venus_fw_debug;
+extern bool venus_pkt_debug;
 
 struct freq_tbl {
 	unsigned int load;
