@@ -3,6 +3,7 @@
 
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <linux/bitops.h>
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
@@ -62,6 +63,37 @@ static bool sm8250_is_tdm(struct snd_soc_dai *cpu_dai)
 	       cpu_dai->id <= QUINARY_TDM_TX_7;
 }
 
+/*
+ * A codec with a single rate and format, like a voice processor streaming
+ * its own output, imposes them on the back end.
+ */
+static void sm8250_codec_fixed_params(struct snd_soc_pcm_runtime *rtd,
+				      struct snd_interval *rate,
+				      struct snd_interval *channels,
+				      struct snd_mask *fmt)
+{
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	const struct snd_soc_pcm_stream *stream;
+	unsigned int r;
+
+	stream = &codec_dai->driver->playback;
+	if (!stream->formats)
+		stream = &codec_dai->driver->capture;
+
+	if (!is_power_of_2(stream->rates) || stream->rates & SNDRV_PCM_RATE_KNOT ||
+	    hweight64(stream->formats) != 1)
+		return;
+
+	r = snd_pcm_rate_bit_to_rate(stream->rates);
+	if (!r)
+		return;
+
+	rate->min = rate->max = r;
+	channels->min = channels->max = stream->channels_max;
+	snd_mask_none(fmt);
+	snd_mask_set_format(fmt, (__force snd_pcm_format_t)__ffs64(stream->formats));
+}
+
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -76,6 +108,8 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+
+	sm8250_codec_fixed_params(rtd, rate, channels, fmt);
 
 	/* A TDM link uses its slots: one channel per active slot */
 	if (sm8250_is_tdm(cpu_dai) &&
@@ -142,11 +176,26 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 				struct snd_pcm_hw_params *params)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
-	if (sm8250_is_tdm(snd_soc_rtd_to_cpu(rtd, 0)))
+	if (sm8250_is_tdm(cpu_dai))
 		return sm8250_tdm_hw_params(substream, params);
 
-	return 0;
+	switch (cpu_dai->id) {
+	case SECONDARY_MI2S_TX:
+		/*
+		 * The codec drives the bit clock and frame sync, LPASS still
+		 * needs its external bit clock enabled at the stream rate
+		 */
+		return snd_soc_dai_set_sysclk(cpu_dai,
+					      Q6AFE_LPASS_CLK_ID_SEC_MI2S_EBIT,
+					      params_rate(params) *
+					      params_channels(params) *
+					      params_physical_width(params),
+					      SNDRV_PCM_STREAM_CAPTURE);
+	default:
+		return 0;
+	}
 }
 
 static int sm8250_snd_startup(struct snd_pcm_substream *substream)
@@ -197,6 +246,14 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+		break;
+	case SECONDARY_MI2S_TX:
+		/* Capture from a codec providing the clocks */
+		fmt = SND_SOC_DAIFMT_BC_FC | SND_SOC_DAIFMT_NB_NF |
+		      SND_SOC_DAIFMT_I2S;
+		snd_soc_dai_set_fmt(cpu_dai, fmt);
+		snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_CBP_CFP |
+				    SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S);
 		break;
 	case LPI_MI2S_TX_3:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
