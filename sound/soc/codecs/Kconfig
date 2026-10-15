@@ -116,6 +116,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_DA7219
 	imply SND_SOC_DA732X
 	imply SND_SOC_DA9055
+	imply SND_SOC_DBMD8
 	imply SND_SOC_DMIC
 	imply SND_SOC_ES8316
 	imply SND_SOC_ES8323
@@ -1266,6 +1267,15 @@ config SND_SOC_DA732X
 config SND_SOC_DA9055
 	tristate
 	depends on I2C
+
+config SND_SOC_DBMD8
+	tristate "DSP Group DBMD8 voice processor"
+	depends on SPI_MASTER
+	depends on GPIOLIB
+	help
+	  Enable support for the DSP Group DBMD8 voice processor, which
+	  captures the microphones with echo cancellation and noise
+	  reduction and streams the result over I2S.
 
 config SND_SOC_DMIC
 	tristate "Generic Digital Microphone CODEC"
