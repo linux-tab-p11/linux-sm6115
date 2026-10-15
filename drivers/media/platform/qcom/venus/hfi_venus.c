@@ -129,7 +129,7 @@ struct venus_hfi_device {
 	u8 dbg_buf[IFACEQ_VAR_HUGE_PKT_SIZE];
 };
 
-static bool venus_pkt_debug;
+bool venus_pkt_debug;
 int venus_fw_debug = HFI_DEBUG_MSG_ERROR | HFI_DEBUG_MSG_FATAL;
 static bool venus_fw_low_power_mode = true;
 static int venus_hw_rsp_timeout = 1000;
@@ -148,15 +148,19 @@ static bool venus_is_valid_state(struct venus_hfi_device *hdev)
 	return hdev->state != VENUS_STATE_DEINIT;
 }
 
-static void venus_dump_packet(struct venus_hfi_device *hdev, const void *packet)
+static void venus_dump_packet(struct venus_hfi_device *hdev, const void *packet,
+			      const char *dir)
 {
-	size_t pkt_size = *(u32 *)packet;
+	const u32 *p = packet;
+	size_t pkt_size = p[0];
 
 	if (!venus_pkt_debug)
 		return;
 
-	print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16, 1, packet,
-		       pkt_size, true);
+	/* Size and type first, the payload in 32-bit words, at info level */
+	pr_info("venus %s type %#x size %zu\n", dir, p[1], pkt_size);
+	print_hex_dump(KERN_INFO, dir, DUMP_PREFIX_OFFSET, 32, 4, packet,
+		       min_t(size_t, pkt_size, 512), false);
 }
 
 static int venus_write_queue(struct venus_hfi_device *hdev,
@@ -175,7 +179,7 @@ static int venus_write_queue(struct venus_hfi_device *hdev,
 	if (!qhdr)
 		return -EINVAL;
 
-	venus_dump_packet(hdev, packet);
+	venus_dump_packet(hdev, packet, "cmd> ");
 
 	dwords = (*(u32 *)packet) >> 2;
 	if (!dwords)
@@ -336,7 +340,8 @@ static int venus_read_queue(struct venus_hfi_device *hdev,
 	/* ensure rx_req is stored to memory and tx_req is loaded from memory */
 	mb();
 
-	venus_dump_packet(hdev, pkt);
+	if (!ret)
+		venus_dump_packet(hdev, pkt, "msg< ");
 
 	return ret;
 }

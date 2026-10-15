@@ -16,6 +16,7 @@ void venus_dbgfs_init(struct venus_core *core)
 {
 	core->root = debugfs_create_dir("venus", NULL);
 	debugfs_create_x32("fw_level", 0644, core->root, &venus_fw_debug);
+	debugfs_create_bool("pkt_debug", 0644, core->root, &venus_pkt_debug);
 
 #ifdef CONFIG_FAULT_INJECTION
 	fault_create_debugfs_attr("fail_ssr", core->root, &venus_ssr_attr);
