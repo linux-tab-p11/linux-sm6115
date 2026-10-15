@@ -475,6 +475,8 @@ patternProperties:
     description: DaSheng, Inc.
   "^dserve,.*":
     description: dServe Technology B.V.
+  "^dspg,.*":
+    description: DSP Group Inc.
   "^dynaimage,.*":
     description: Dyna-Image
   "^ea,.*":
