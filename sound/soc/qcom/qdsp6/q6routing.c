@@ -1159,6 +1159,10 @@ static int routing_hw_params(struct snd_soc_component *component,
 	case SNDRV_PCM_FORMAT_S24_LE:
 			session->bits_per_sample = 24;
 		break;
+	case SNDRV_PCM_FORMAT_S32_LE:
+		/* the ADM processes 32-bit back ends with 24 bits */
+		session->bits_per_sample = 24;
+		break;
 	default:
 		break;
 	}
