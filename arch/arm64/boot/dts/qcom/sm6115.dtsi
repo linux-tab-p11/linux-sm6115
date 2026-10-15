@@ -2179,6 +2179,12 @@
 					required-opps = <&rpmpd_opp_nom>;
 				};
 			};
+
+			/* Context bank of the content protection non-pixel buffers */
+			non-pixel {
+				iommus = <&apps_smmu 0x804 0xe0>;
+				qcom,iommu-vmid = <QCOM_SCM_VMID_CP_NON_PIXEL>;
+			};
 		};
 
 		cci: cci@5c1b000 {
