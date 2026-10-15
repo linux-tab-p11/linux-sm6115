@@ -60,6 +60,29 @@ properties:
   opp-table:
     type: object
 
+  non-pixel:
+    type: object
+    additionalProperties: false
+    description:
+      Context bank of the content protection non-pixel buffers. Firmware
+      older than 6.0.55 reaches the encoder persist buffer through these
+      stream IDs, which the hypervisor only maps through page tables that
+      the content protection non-pixel VM can read.
+
+    properties:
+      iommus:
+        maxItems: 1
+
+      qcom,iommu-vmid:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        description:
+          VM sharing the page tables of the context bank, read-only.
+        const: 0xb  # QCOM_SCM_VMID_CP_NON_PIXEL
+
+    required:
+      - iommus
+      - qcom,iommu-vmid
+
 required:
   - compatible
   - power-domain-names
@@ -70,6 +93,7 @@ unevaluatedProperties: false
 examples:
   - |
     #include <dt-bindings/clock/qcom,gcc-qcm2290.h>
+    #include <dt-bindings/firmware/qcom,scm.h>
     #include <dt-bindings/interconnect/qcom,qcm2290.h>
     #include <dt-bindings/interconnect/qcom,rpm-icc.h>
     #include <dt-bindings/interrupt-controller/arm-gic.h>
@@ -127,5 +151,10 @@ examples:
                 opp-hz = /bits/ 64 <240000000>;
                 required-opps = <&rpmpd_opp_svs>;
             };
+        };
+
+        non-pixel {
+            iommus = <&apps_smmu 0x804 0xe0>;
+            qcom,iommu-vmid = <QCOM_SCM_VMID_CP_NON_PIXEL>;
         };
     };
