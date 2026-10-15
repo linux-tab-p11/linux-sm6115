@@ -385,6 +385,11 @@ struct arm_smmu_domain {
 	struct mutex			init_mutex; /* Protects smmu pointer */
 	spinlock_t			cb_lock; /* Serialises ATS1* ops and TLB syncs */
 	struct iommu_domain		domain;
+	u32				vmid; /* VM sharing the page tables, or 0 */
+	/* Page table pages already shared with that VM, for atomic contexts */
+	spinlock_t			vm_pool_lock;
+	unsigned int			vm_pool_count;
+	void				*vm_pool[32];
 };
 
 struct arm_smmu_master_cfg {
