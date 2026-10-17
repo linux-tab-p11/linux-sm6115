@@ -37,6 +37,17 @@ config SECURITY_SELINUX_DEVELOP
 	  permissive mode (if permitted by the policy) via
 	  /sys/fs/selinux/enforce.
 
+config SECURITY_SELINUX_PERMISSIVE_LOCK
+	bool "SELinux permissive lock boot parameter (debug)"
+	depends on SECURITY_SELINUX_DEVELOP
+	help
+	  Add the selinux_permissive_lock=1 boot parameter, which keeps
+	  SELinux permissive by ignoring the requests to switch to enforcing
+	  mode, for bringing up userspaces that enforce SELinux on their own.
+	  Debugging only.
+
+	  If unsure, say N.
+
 config SECURITY_SELINUX_AVC_STATS
 	bool "SELinux AVC Statistics"
 	depends on SECURITY_SELINUX
