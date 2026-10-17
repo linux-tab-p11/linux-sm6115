@@ -121,6 +121,12 @@ static inline void selinux_mark_initialized(void)
 	smp_store_release(&selinux_state.initialized, true);
 }
 
+#ifdef CONFIG_SECURITY_SELINUX_PERMISSIVE_LOCK
+extern int selinux_permissive_lock;
+#else
+#define selinux_permissive_lock 0
+#endif
+
 #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
 static inline bool enforcing_enabled(void)
 {
