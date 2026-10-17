@@ -193,8 +193,12 @@ static inline void validate_fs_switch(struct fs_struct *old_fs)
 	if (old_fs != userspace_init_fs)
 		return;
 	pr_warn("VFS: Pid 1 stopped sharing filesystem state\n");
-	set_fs_root(userspace_init_fs, &init_fs.root);
-	set_fs_pwd(userspace_init_fs, &init_fs.root);
+	/*
+	 * Debug (Android): Android's init unshares its fs_struct in one thread
+	 * while others (the property service) keep using the old one, so
+	 * reverting it to nullfs breaks every path lookup in those threads.
+	 * Keep the old behaviour of leaving it alone.
+	 */
 }
 
 struct fs_struct *switch_fs_struct(struct fs_struct *new_fs)
