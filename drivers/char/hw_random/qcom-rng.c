@@ -28,6 +28,12 @@
 #define WORD_SZ			4
 
 #define QCOM_TRNG_QUALITY	1024
+/*
+ * The PRNG output comes from a DRBG, not straight from the entropy source:
+ * give it the lowest quality (0 means "unset" to the hwrng core), so that it
+ * feeds the pool without being credited as entropy.
+ */
+#define QCOM_PRNG_QUALITY	1
 
 struct qcom_rng {
 	void __iomem *base;
@@ -37,6 +43,7 @@ struct qcom_rng {
 
 struct qcom_rng_match_data {
 	bool hwrng_support;
+	unsigned short quality;
 };
 
 static int qcom_rng_read(struct qcom_rng *rng, u8 *data, unsigned int max)
@@ -122,7 +129,7 @@ static int qcom_rng_probe(struct platform_device *pdev)
 	rng->hwrng.init = qcom_hwrng_init;
 	rng->hwrng.read = qcom_hwrng_read;
 	rng->hwrng.cleanup = qcom_hwrng_cleanup;
-	rng->hwrng.quality = QCOM_TRNG_QUALITY;
+	rng->hwrng.quality = match_data->quality;
 	ret = devm_hwrng_register(&pdev->dev, &rng->hwrng);
 	if (ret)
 		dev_err(&pdev->dev, "Register hwrng failed: %d\n", ret);
@@ -133,12 +140,18 @@ static struct qcom_rng_match_data qcom_prng_match_data = {
 	.hwrng_support = false,
 };
 
+/*
+ * Expose the PRNG EE as hwrng too, for users of /dev/hwrng such as Android's
+ * prng_seeder (the downstream kernels did the same with msm_rng).
+ */
 static struct qcom_rng_match_data qcom_prng_ee_match_data = {
-	.hwrng_support = false,
+	.hwrng_support = true,
+	.quality = QCOM_PRNG_QUALITY,
 };
 
 static struct qcom_rng_match_data qcom_trng_match_data = {
 	.hwrng_support = true,
+	.quality = QCOM_TRNG_QUALITY,
 };
 
 static const struct acpi_device_id __maybe_unused qcom_rng_acpi_match[] = {
