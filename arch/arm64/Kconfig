@@ -1982,6 +1982,17 @@ endif # COMPAT
 
 menu "ARMv8.1 architectural features"
 
+config ARM64_LSE_EMULATION
+	bool "Emulate LSE atomic instructions in userspace"
+	help
+	  Trap the ARMv8.1 LSE atomic instructions (CAS, SWP, LD<op>) executed
+	  by userspace on CPUs that do not implement them and emulate them
+	  with exclusive load/store loops. This allows running binaries
+	  built for ARMv8.1 or later on ARMv8.0 CPUs, at the cost of an
+	  exception per atomic operation.
+
+	  If unsure, say N.
+
 config ARM64_HW_AFDBM
 	bool "Support for hardware updates of the Access and Dirty page flags"
 	default y
