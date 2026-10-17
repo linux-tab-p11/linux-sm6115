@@ -1150,12 +1150,14 @@ void security_compute_av(u32 ssid,
 		goto out;
 	}
 
-	/* permissive domain? */
-	if (ebitmap_get_bit(&policydb->permissive_map, scontext->type))
+	/* permissive domain? (or everything, with selinux_permissive_lock=1) */
+	if (selinux_permissive_lock ||
+	    ebitmap_get_bit(&policydb->permissive_map, scontext->type))
 		avd->flags |= AVD_FLAGS_PERMISSIVE;
 
-	/* neveraudit domain? */
-	if (ebitmap_get_bit(&policydb->neveraudit_map, scontext->type))
+	/* neveraudit domain? (or everything, with selinux_permissive_lock=2) */
+	if (selinux_permissive_lock >= 2 ||
+	    ebitmap_get_bit(&policydb->neveraudit_map, scontext->type))
 		avd->flags |= AVD_FLAGS_NEVERAUDIT;
 
 	/* both permissive and neveraudit => allow */
@@ -1215,12 +1217,14 @@ void security_compute_av_user(u32 ssid,
 		goto out;
 	}
 
-	/* permissive domain? */
-	if (ebitmap_get_bit(&policydb->permissive_map, scontext->type))
+	/* permissive domain? (or everything, with selinux_permissive_lock=1) */
+	if (selinux_permissive_lock ||
+	    ebitmap_get_bit(&policydb->permissive_map, scontext->type))
 		avd->flags |= AVD_FLAGS_PERMISSIVE;
 
-	/* neveraudit domain? */
-	if (ebitmap_get_bit(&policydb->neveraudit_map, scontext->type))
+	/* neveraudit domain? (or everything, with selinux_permissive_lock=2) */
+	if (selinux_permissive_lock >= 2 ||
+	    ebitmap_get_bit(&policydb->neveraudit_map, scontext->type))
 		avd->flags |= AVD_FLAGS_NEVERAUDIT;
 
 	/* both permissive and neveraudit => allow */
