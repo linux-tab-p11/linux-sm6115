@@ -129,6 +129,21 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
 }
 
 #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
+#ifdef CONFIG_SECURITY_SELINUX_PERMISSIVE_LOCK
+/*
+ * selinux_permissive_lock=1: stay permissive, ignoring requests to enforce,
+ * and report every domain as permissive, also to the userspace AVCs;
+ * selinux_permissive_lock=2: the same, without auditing the denials
+ */
+int selinux_permissive_lock __ro_after_init;
+
+static int __init selinux_permissive_lock_setup(char *str)
+{
+	return kstrtoint(str, 0, &selinux_permissive_lock) == 0;
+}
+__setup("selinux_permissive_lock=", selinux_permissive_lock_setup);
+#endif
+
 static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 				 size_t count, loff_t *ppos)
 
@@ -154,6 +169,10 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 		goto out;
 
 	new_value = !!scan_value;
+	if (new_value && selinux_permissive_lock) {
+		pr_notice_once("SELinux: permissive lock, not enforcing\n");
+		new_value = false;
+	}
 
 	old_value = enforcing_enabled();
 	if (new_value != old_value) {
