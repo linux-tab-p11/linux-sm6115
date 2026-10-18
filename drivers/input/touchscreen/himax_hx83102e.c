@@ -20,6 +20,8 @@
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/property.h>
@@ -105,6 +107,12 @@
 #define HX_MAX_PRESSURE			200
 #define HX_PEN_MAX_PRESSURE		4095
 #define HX_PEN_MAX_TILT			60
+/*
+ * The controller reports the pen in display pixels (about 0.12 mm), so slow
+ * strokes show one-pixel steps. The pen axes are reported in 1/16 pixel and
+ * filtered, which rebuilds the position between the steps.
+ */
+#define HX_PEN_SUBPIXEL			16
 
 /* Exception events: the touch info is filled with one of these values */
 #define HX_EXCP_EB			0xeb
@@ -120,6 +128,7 @@ struct himax_ts {
 	struct input_dev *input;
 	struct input_dev *pen;
 	struct touchscreen_properties prop;
+	struct touchscreen_properties pen_prop;	/* in 1/HX_PEN_SUBPIXEL pixel */
 	const char *fw_name;
 	struct drm_panel_follower panel_follower;
 	struct notifier_block psy_nb;
@@ -146,6 +155,12 @@ struct himax_ts {
 	unsigned long pen_btn_up_since[2];
 	unsigned long pen_last_seen;
 	bool pen_touching;
+	struct himax_pen_filter {
+		s64 pos;	/* 1/HX_PEN_SUBPIXEL pixel, Q8 */
+		s64 speed;	/* same units per second */
+	} pen_filter[2];
+	bool pen_filter_init;
+	ktime_t pen_filter_time;
 };
 
 /*
@@ -176,6 +191,27 @@ static unsigned int pen_leave_ms = 50;
 module_param(pen_leave_ms, uint, 0644);
 MODULE_PARM_DESC(pen_leave_ms,
 		 "Time the pen must be missing before it is reported out of range, in ms");
+
+/*
+ * One Euro filter (Casiez et al., CHI 2012) on the pen position: a low-pass
+ * filter whose cutoff rises with the speed, smoothing slow strokes without
+ * lagging behind fast ones. The controller frames arrive in bursts, so the
+ * filter assumes a fixed sample period unless pen_filter_dt_us is 0.
+ */
+static unsigned int pen_filter_mincutoff_mhz = 1000;
+module_param(pen_filter_mincutoff_mhz, uint, 0644);
+MODULE_PARM_DESC(pen_filter_mincutoff_mhz,
+		 "Pen filter cutoff at rest, in mHz (0 to disable the filter)");
+
+static unsigned int pen_filter_beta = 50;
+module_param(pen_filter_beta, uint, 0644);
+MODULE_PARM_DESC(pen_filter_beta,
+		 "Pen filter cutoff increase with the speed, in mHz per mm/s");
+
+static unsigned int pen_filter_dt_us = 5000;
+module_param(pen_filter_dt_us, uint, 0644);
+MODULE_PARM_DESC(pen_filter_dt_us,
+		 "Pen sample period assumed by the filter, in us (0 to measure it)");
 
 /* Bus access */
 
@@ -729,11 +765,77 @@ out:
 
 /* Reporting */
 
+/*
+ * Smoothing factor of a first order low-pass filter, Q16:
+ * r / (1 + r) with r = 2 * pi * cutoff * dt, here r = k / 10^12
+ */
+static u32 himax_pen_alpha(u32 cutoff_mhz, u32 dt_us)
+{
+	u64 k = 6283ULL * cutoff_mhz * dt_us;
+
+	return mul_u64_u64_div_u64(k, 1 << 16, k + 1000000000000ULL);
+}
+
+/* Filters one axis; in and out in 1/HX_PEN_SUBPIXEL pixel */
+static u32 himax_pen_filter_axis(struct himax_pen_filter *f, u32 in,
+				 u32 res, u32 dt_us, bool init)
+{
+	s64 z = (s64)in << 8;
+	s64 speed, mm_s;
+	u32 cutoff;
+
+	if (init) {
+		f->pos = z;
+		f->speed = 0;
+		return in;
+	}
+
+	/* Speed, itself low-pass filtered at 1 Hz */
+	speed = div_s64((z - f->pos) * 1000000, dt_us);
+	f->speed += (speed - f->speed) * himax_pen_alpha(1000, dt_us) >> 16;
+
+	/* in mm/s: Q8, HX_PEN_SUBPIXEL per pixel, res pixels per mm */
+	mm_s = div_s64(abs(f->speed), 256 * HX_PEN_SUBPIXEL * res);
+	cutoff = min_t(u64, pen_filter_mincutoff_mhz +
+		       (u64)pen_filter_beta * mm_s, 1000000);
+	f->pos += (z - f->pos) * himax_pen_alpha(cutoff, dt_us) >> 16;
+
+	return max_t(s64, 0, (f->pos + 128) >> 8);
+}
+
+/* Called with ts->lock held */
+static void himax_pen_filter(struct himax_ts *ts, u32 *x, u32 *y)
+{
+	ktime_t now = ktime_get();
+	bool init = !ts->pen_filter_init;
+	u32 dt_us = pen_filter_dt_us;
+
+	*x *= HX_PEN_SUBPIXEL;
+	*y *= HX_PEN_SUBPIXEL;
+	if (!pen_filter_mincutoff_mhz)
+		return;
+
+	if (!dt_us)
+		dt_us = clamp_t(s64, ktime_us_delta(now, ts->pen_filter_time),
+				1000, 100000);
+	ts->pen_filter_time = now;
+	ts->pen_filter_init = true;
+
+	*x = min(himax_pen_filter_axis(&ts->pen_filter[0], *x,
+				       ts->res_x ?: 8, dt_us, init),
+		 ts->pen_prop.max_x);
+	*y = min(himax_pen_filter_axis(&ts->pen_filter[1], *y,
+				       ts->res_y ?: 8, dt_us, init),
+		 ts->pen_prop.max_y);
+}
+
 /* Called with ts->lock held */
 static void himax_pen_leave(struct himax_ts *ts)
 {
 	struct input_dev *pen = ts->pen;
 
+	/* A new stroke starts from the first position, not the last one */
+	ts->pen_filter_init = false;
 	ts->pen_btn[0] = ts->pen_btn[1] = false;
 	ts->pen_btn_up_since[0] = ts->pen_btn_up_since[1] = 0;
 	ts->pen_touching = false;
@@ -833,8 +935,8 @@ static bool himax_pen_btn(struct himax_ts *ts, int idx, bool raw, bool hover)
 static void himax_report_pen(struct himax_ts *ts, const u8 *buf)
 {
 	struct input_dev *pen = ts->pen;
-	unsigned int x = get_unaligned_be16(buf);
-	unsigned int y = get_unaligned_be16(buf + 2);
+	u32 x = get_unaligned_be16(buf);
+	u32 y = get_unaligned_be16(buf + 2);
 	unsigned int pressure = get_unaligned_be16(buf + 4);
 	bool hover = buf[7];
 
@@ -864,7 +966,8 @@ static void himax_report_pen(struct himax_ts *ts, const u8 *buf)
 	ts->pen_btn[0] = himax_pen_btn(ts, 0, buf[8], hover);
 	ts->pen_btn[1] = himax_pen_btn(ts, 1, buf[9], hover);
 
-	touchscreen_report_pos(pen, &ts->prop, x, y, false);
+	himax_pen_filter(ts, &x, &y);
+	touchscreen_report_pos(pen, &ts->pen_prop, x, y, false);
 	input_report_abs(pen, ABS_TILT_X, (s8)buf[6]);
 	input_report_abs(pen, ABS_TILT_Y, (s8)buf[10]);
 	input_report_key(pen, BTN_STYLUS, ts->pen_btn[0]);
@@ -1117,10 +1220,14 @@ static int himax_input_init(struct himax_ts *ts)
 	input_set_capability(ts->pen, EV_KEY, BTN_TOOL_PEN);
 	input_set_capability(ts->pen, EV_KEY, BTN_STYLUS);
 	input_set_capability(ts->pen, EV_KEY, BTN_STYLUS2);
-	input_set_abs_params(ts->pen, ABS_X, 0, ts->max_x, 0, 0);
-	input_set_abs_params(ts->pen, ABS_Y, 0, ts->max_y, 0, 0);
-	input_abs_set_res(ts->pen, ABS_X, ts->res_x);
-	input_abs_set_res(ts->pen, ABS_Y, ts->res_y);
+	/* Same axes as the touchscreen, in 1/HX_PEN_SUBPIXEL pixel */
+	ts->pen_prop = ts->prop;
+	ts->pen_prop.max_x = (ts->max_x + 1) * HX_PEN_SUBPIXEL - 1;
+	ts->pen_prop.max_y = (ts->max_y + 1) * HX_PEN_SUBPIXEL - 1;
+	input_set_abs_params(ts->pen, ABS_X, 0, ts->pen_prop.max_x, 0, 0);
+	input_set_abs_params(ts->pen, ABS_Y, 0, ts->pen_prop.max_y, 0, 0);
+	input_abs_set_res(ts->pen, ABS_X, ts->res_x * HX_PEN_SUBPIXEL);
+	input_abs_set_res(ts->pen, ABS_Y, ts->res_y * HX_PEN_SUBPIXEL);
 	input_set_abs_params(ts->pen, ABS_PRESSURE, 0, HX_PEN_MAX_PRESSURE,
 			     0, 0);
 	input_set_abs_params(ts->pen, ABS_DISTANCE, 0, 1, 0, 0);
