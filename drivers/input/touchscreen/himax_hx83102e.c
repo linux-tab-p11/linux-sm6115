@@ -113,6 +113,8 @@
  * filtered, which rebuilds the position between the steps.
  */
 #define HX_PEN_SUBPIXEL			16
+/* Frames held while a tip contact is being confirmed (20 ms at 200 Hz, x4) */
+#define HX_PEN_HELD			16
 
 /* Exception events: the touch info is filled with one of these values */
 #define HX_EXCP_EB			0xeb
@@ -159,8 +161,21 @@ struct himax_ts {
 		s64 pos;	/* 1/HX_PEN_SUBPIXEL pixel, Q8 */
 		s64 speed;	/* same units per second */
 	} pen_filter[2];
+	struct himax_pen_edge {
+		u32 pixel;	/* last reported pixel */
+		s32 edge;	/* last pixel edge crossed, 1/HX_PEN_SUBPIXEL px */
+		s32 speed;	/* 1/HX_PEN_SUBPIXEL px per frame, Q8 */
+		u32 frame;	/* frame of the last crossing */
+	} pen_edge[2];
+	u32 pen_frame;
 	bool pen_filter_init;
 	ktime_t pen_filter_time;
+	u32 pen_raw_x;		/* last unfiltered position, in pixels */
+	u32 pen_raw_y;
+	/* Tip-down frames held until the contact is confirmed */
+	u8 pen_held[HX_PEN_HELD][HX_PEN_INFO_LEN];
+	unsigned int pen_held_count;
+	ktime_t pen_held_since;
 };
 
 /*
@@ -193,20 +208,58 @@ MODULE_PARM_DESC(pen_leave_ms,
 		 "Time the pen must be missing before it is reported out of range, in ms");
 
 /*
+ * While hovering, the controller sometimes reports the tip down for up to
+ * about 40 ms, with the pressure ramping up to about 290 and often the
+ * position converging from far away: spurious strokes.
+ * Hold a contact until the pressure reaches pen_touch_pressure or it lasts
+ * pen_touch_ms, then report it from its first frame; drop it if the tip goes
+ * up before.
+ */
+static unsigned int pen_touch_pressure = 350;
+module_param(pen_touch_pressure, uint, 0644);
+MODULE_PARM_DESC(pen_touch_pressure,
+		 "Pressure confirming a tip contact at once (0 to report all contacts)");
+
+static unsigned int pen_touch_ms = 50;
+module_param(pen_touch_ms, uint, 0644);
+MODULE_PARM_DESC(pen_touch_ms,
+		 "Duration confirming a lighter tip contact, in ms");
+
+/*
  * One Euro filter (Casiez et al., CHI 2012) on the pen position: a low-pass
  * filter whose cutoff rises with the speed, smoothing slow strokes without
  * lagging behind fast ones. The controller frames arrive in bursts, so the
  * filter assumes a fixed sample period unless pen_filter_dt_us is 0.
  */
-static unsigned int pen_filter_mincutoff_mhz = 1000;
+static unsigned int pen_filter_mincutoff_mhz = 500;
 module_param(pen_filter_mincutoff_mhz, uint, 0644);
 MODULE_PARM_DESC(pen_filter_mincutoff_mhz,
 		 "Pen filter cutoff at rest, in mHz (0 to disable the filter)");
 
-static unsigned int pen_filter_beta = 50;
+static unsigned int pen_filter_beta = 100;
 module_param(pen_filter_beta, uint, 0644);
 MODULE_PARM_DESC(pen_filter_beta,
 		 "Pen filter cutoff increase with the speed, in mHz per mm/s");
+
+/*
+ * Hovering, the controller updates one axis per frame by jumps of 5-6 mm,
+ * which the filter takes for speed: use a lower beta, lag matters less there
+ */
+static unsigned int pen_filter_hover_beta = 20;
+module_param(pen_filter_hover_beta, uint, 0644);
+MODULE_PARM_DESC(pen_filter_hover_beta,
+		 "Pen filter cutoff increase with the speed while hovering, in mHz per mm/s");
+
+/*
+ * With the tip down, rebuild the position from the pixel edges crossed: at a
+ * crossing the tip is exactly on the edge, and in between it moves at the
+ * speed of the last crossings, within the reported pixel. Unlike the filter,
+ * this does not lag behind, which would cut the curves of handwriting.
+ */
+static bool pen_edges = true;
+module_param(pen_edges, bool, 0644);
+MODULE_PARM_DESC(pen_edges,
+		 "Rebuild the pen position from pixel edges with the tip down (else filter it)");
 
 static unsigned int pen_filter_dt_us = 5000;
 module_param(pen_filter_dt_us, uint, 0644);
@@ -778,7 +831,7 @@ static u32 himax_pen_alpha(u32 cutoff_mhz, u32 dt_us)
 
 /* Filters one axis; in and out in 1/HX_PEN_SUBPIXEL pixel */
 static u32 himax_pen_filter_axis(struct himax_pen_filter *f, u32 in,
-				 u32 res, u32 dt_us, bool init)
+				 u32 res, u32 dt_us, u32 beta, bool init)
 {
 	s64 z = (s64)in << 8;
 	s64 speed, mm_s;
@@ -796,19 +849,73 @@ static u32 himax_pen_filter_axis(struct himax_pen_filter *f, u32 in,
 
 	/* in mm/s: Q8, HX_PEN_SUBPIXEL per pixel, res pixels per mm */
 	mm_s = div_s64(abs(f->speed), 256 * HX_PEN_SUBPIXEL * res);
-	cutoff = min_t(u64, pen_filter_mincutoff_mhz +
-		       (u64)pen_filter_beta * mm_s, 1000000);
+	cutoff = min_t(u64, pen_filter_mincutoff_mhz + (u64)beta * mm_s,
+		       1000000);
 	f->pos += (z - f->pos) * himax_pen_alpha(cutoff, dt_us) >> 16;
 
 	return max_t(s64, 0, (f->pos + 128) >> 8);
 }
 
+/* Frames after which a pixel is held without extrapolating (200 ms) */
+#define HX_PEN_EDGE_MAX_FRAMES		40
+
+/* One axis from its pixel edges; out in 1/HX_PEN_SUBPIXEL pixel */
+static u32 himax_pen_edge_axis(struct himax_pen_edge *e, u32 pixel,
+			       u32 frame, bool init)
+{
+	const s32 half = HX_PEN_SUBPIXEL / 2;
+	s32 center = pixel * HX_PEN_SUBPIXEL;
+	s32 pos;
+	u32 n;
+
+	if (init) {
+		e->pixel = pixel;
+		e->edge = center;
+		e->speed = 0;
+		e->frame = frame;
+		return center;
+	}
+
+	if (pixel != e->pixel) {
+		s32 edge = pixel > e->pixel ? center - half : center + half;
+
+		n = frame - e->frame;
+		/* Speed from two consecutive edges only, not from jumps */
+		if (n && abs(edge - e->edge) <= HX_PEN_SUBPIXEL * 3 / 2)
+			e->speed = (edge - e->edge) * 256 / (s32)n;
+		else
+			e->speed = 0;
+		e->edge = edge;
+		e->frame = frame;
+		e->pixel = pixel;
+	}
+
+	n = frame - e->frame;
+	pos = e->edge;
+	if (n <= HX_PEN_EDGE_MAX_FRAMES)
+		pos += e->speed * (s32)n / 256;
+	return max(clamp(pos, center - half, center + half), 0);
+}
+
 /* Called with ts->lock held */
-static void himax_pen_filter(struct himax_ts *ts, u32 *x, u32 *y)
+static void himax_pen_filter(struct himax_ts *ts, u32 *x, u32 *y, bool hover)
 {
 	ktime_t now = ktime_get();
 	bool init = !ts->pen_filter_init;
 	u32 dt_us = pen_filter_dt_us;
+	u32 beta = hover ? pen_filter_hover_beta : pen_filter_beta;
+
+	if (!hover && pen_edges) {
+		ts->pen_frame++;
+		*x = min_t(u32, himax_pen_edge_axis(&ts->pen_edge[0], *x,
+						     ts->pen_frame, init),
+			   ts->pen_prop.max_x);
+		*y = min_t(u32, himax_pen_edge_axis(&ts->pen_edge[1], *y,
+						     ts->pen_frame, init),
+			   ts->pen_prop.max_y);
+		ts->pen_filter_init = true;
+		return;
+	}
 
 	*x *= HX_PEN_SUBPIXEL;
 	*y *= HX_PEN_SUBPIXEL;
@@ -822,11 +929,27 @@ static void himax_pen_filter(struct himax_ts *ts, u32 *x, u32 *y)
 	ts->pen_filter_init = true;
 
 	*x = min(himax_pen_filter_axis(&ts->pen_filter[0], *x,
-				       ts->res_x ?: 8, dt_us, init),
+				       ts->res_x ?: 8, dt_us, beta, init),
 		 ts->pen_prop.max_x);
 	*y = min(himax_pen_filter_axis(&ts->pen_filter[1], *y,
-				       ts->res_y ?: 8, dt_us, init),
+				       ts->res_y ?: 8, dt_us, beta, init),
 		 ts->pen_prop.max_y);
+}
+
+/*
+ * Called with ts->lock held, before the tip goes up: the filtered position
+ * lags behind, so end the stroke where the tip actually left the screen.
+ */
+static void himax_pen_end_stroke(struct himax_ts *ts)
+{
+	struct input_dev *pen = ts->pen;
+
+	if (!test_bit(BTN_TOUCH, pen->key))
+		return;
+	touchscreen_report_pos(pen, &ts->pen_prop,
+			       ts->pen_raw_x * HX_PEN_SUBPIXEL,
+			       ts->pen_raw_y * HX_PEN_SUBPIXEL, false);
+	input_sync(pen);
 }
 
 /* Called with ts->lock held */
@@ -836,6 +959,8 @@ static void himax_pen_leave(struct himax_ts *ts)
 
 	/* A new stroke starts from the first position, not the last one */
 	ts->pen_filter_init = false;
+	ts->pen_held_count = 0;
+	himax_pen_end_stroke(ts);
 	ts->pen_btn[0] = ts->pen_btn[1] = false;
 	ts->pen_btn_up_since[0] = ts->pen_btn_up_since[1] = 0;
 	ts->pen_touching = false;
@@ -932,6 +1057,54 @@ static bool himax_pen_btn(struct himax_ts *ts, int idx, bool raw, bool hover)
 	return false;
 }
 
+/* Reports one pen frame, in range */
+static void himax_report_pen_frame(struct himax_ts *ts, const u8 *buf)
+{
+	struct input_dev *pen = ts->pen;
+	u32 x = get_unaligned_be16(buf);
+	u32 y = get_unaligned_be16(buf + 2);
+	unsigned int pressure = get_unaligned_be16(buf + 4);
+	bool hover = buf[7];
+
+	/*
+	 * The filter must not carry the hovering track into a stroke, nor
+	 * lag at its end: restart it when the tip goes down or up, and end
+	 * the stroke on the actual last position.
+	 */
+	if (hover == ts->pen_touching) {
+		if (hover)
+			himax_pen_end_stroke(ts);
+		ts->pen_filter_init = false;
+	}
+	ts->pen_raw_x = x;
+	ts->pen_raw_y = y;
+
+	/* A release pending from the hover gets the tip down delay from now */
+	if (!hover && !ts->pen_touching) {
+		if (ts->pen_btn_up_since[0])
+			ts->pen_btn_up_since[0] = jiffies ?: 1;
+		if (ts->pen_btn_up_since[1])
+			ts->pen_btn_up_since[1] = jiffies ?: 1;
+	}
+	ts->pen_touching = !hover;
+
+	ts->pen_btn[0] = himax_pen_btn(ts, 0, buf[8], hover);
+	ts->pen_btn[1] = himax_pen_btn(ts, 1, buf[9], hover);
+
+	himax_pen_filter(ts, &x, &y, hover);
+	touchscreen_report_pos(pen, &ts->pen_prop, x, y, false);
+	input_report_abs(pen, ABS_TILT_X, (s8)buf[6]);
+	input_report_abs(pen, ABS_TILT_Y, (s8)buf[10]);
+	input_report_key(pen, BTN_STYLUS, ts->pen_btn[0]);
+	input_report_key(pen, BTN_STYLUS2, ts->pen_btn[1]);
+	input_report_key(pen, BTN_TOOL_PEN, 1);
+	input_report_key(pen, BTN_TOUCH, !hover);
+	input_report_abs(pen, ABS_DISTANCE, hover);
+	input_report_abs(pen, ABS_PRESSURE, hover ? 0 :
+			 min_t(unsigned int, pressure, HX_PEN_MAX_PRESSURE));
+	input_sync(pen);
+}
+
 static void himax_report_pen(struct himax_ts *ts, const u8 *buf)
 {
 	struct input_dev *pen = ts->pen;
@@ -939,6 +1112,7 @@ static void himax_report_pen(struct himax_ts *ts, const u8 *buf)
 	u32 y = get_unaligned_be16(buf + 2);
 	unsigned int pressure = get_unaligned_be16(buf + 4);
 	bool hover = buf[7];
+	unsigned int i;
 
 	if (x > ts->max_x || y > ts->max_y) {
 		/* Out of range: no more frames may follow, use a timer */
@@ -954,30 +1128,27 @@ static void himax_report_pen(struct himax_ts *ts, const u8 *buf)
 
 	ts->pen_last_seen = jiffies;
 
-	/* A release pending from the hover gets the tip down delay from now */
-	if (!hover && !ts->pen_touching) {
-		if (ts->pen_btn_up_since[0])
-			ts->pen_btn_up_since[0] = jiffies ?: 1;
-		if (ts->pen_btn_up_since[1])
-			ts->pen_btn_up_since[1] = jiffies ?: 1;
+	if (hover || ts->pen_touching || !pen_touch_pressure) {
+		/* A contact not confirmed is dropped */
+		ts->pen_held_count = 0;
+		himax_report_pen_frame(ts, buf);
+		return;
 	}
-	ts->pen_touching = !hover;
 
-	ts->pen_btn[0] = himax_pen_btn(ts, 0, buf[8], hover);
-	ts->pen_btn[1] = himax_pen_btn(ts, 1, buf[9], hover);
+	/* Tip down while not yet in contact: hold it until confirmed */
+	if (!ts->pen_held_count)
+		ts->pen_held_since = ktime_get();
+	if (ts->pen_held_count < HX_PEN_HELD)
+		memcpy(ts->pen_held[ts->pen_held_count++], buf,
+		       HX_PEN_INFO_LEN);
+	if (pressure < pen_touch_pressure &&
+	    ktime_ms_delta(ktime_get(), ts->pen_held_since) < pen_touch_ms &&
+	    ts->pen_held_count < HX_PEN_HELD)
+		return;
 
-	himax_pen_filter(ts, &x, &y);
-	touchscreen_report_pos(pen, &ts->pen_prop, x, y, false);
-	input_report_abs(pen, ABS_TILT_X, (s8)buf[6]);
-	input_report_abs(pen, ABS_TILT_Y, (s8)buf[10]);
-	input_report_key(pen, BTN_STYLUS, ts->pen_btn[0]);
-	input_report_key(pen, BTN_STYLUS2, ts->pen_btn[1]);
-	input_report_key(pen, BTN_TOOL_PEN, 1);
-	input_report_key(pen, BTN_TOUCH, !hover);
-	input_report_abs(pen, ABS_DISTANCE, hover);
-	input_report_abs(pen, ABS_PRESSURE, hover ? 0 :
-			 min_t(unsigned int, pressure, HX_PEN_MAX_PRESSURE));
-	input_sync(pen);
+	for (i = 0; i < ts->pen_held_count; i++)
+		himax_report_pen_frame(ts, ts->pen_held[i]);
+	ts->pen_held_count = 0;
 }
 
 static bool himax_all_equal(const u8 *buf, size_t len, u8 val)
