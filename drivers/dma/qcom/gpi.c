@@ -1488,7 +1488,21 @@ static int gpi_terminate_all(struct dma_chan *chan)
 		write_unlock_irq(&gpii->pm_lock);
 
 		/* send command to Stop the channel */
-		ret = gpi_stop_chan(gchan);
+		if (gpi_stop_chan(gchan))
+			ret = -EIO;
+	}
+
+	/*
+	 * A channel that did not stop may still be running its transfer:
+	 * resetting and restarting it lets the GSI fetch stale TREs and DMA
+	 * from buffers the client has already unmapped, an SMMU fault that
+	 * hangs the system. Leave the channels stopped and report the error,
+	 * so that the client keeps its buffers mapped.
+	 */
+	if (ret) {
+		dev_err(gpii->gpi_dev->dev,
+			"channels did not stop, leaving them stopped\n");
+		goto terminate_exit;
 	}
 
 	/* reset the channels (clears any pending tre) */
