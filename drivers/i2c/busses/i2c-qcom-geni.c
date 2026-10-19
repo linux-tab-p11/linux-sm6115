@@ -138,6 +138,7 @@ struct geni_i2c_dev {
 	struct dma_chan *rx_c;
 	bool no_dma;
 	bool gpi_mode;
+	bool gpi_dead;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
 	struct geni_i2c_gpi_multi_desc_xfer i2c_multi_desc_config;
@@ -851,6 +852,9 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 	struct geni_i2c_gpi_multi_desc_xfer *tx_multi_xfer;
 	const struct geni_i2c_clk_fld *itr = gi2c->clk_fld;
 
+	if (gi2c->gpi_dead)
+		return -EIO;
+
 	config.peripheral_config = &peripheral;
 	config.peripheral_size = sizeof(peripheral);
 
@@ -953,8 +957,19 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 
 err:
 	dev_err(gi2c->se.dev, "GPI transfer failed: %d\n", ret);
-	dmaengine_terminate_sync(gi2c->rx_c);
-	dmaengine_terminate_sync(gi2c->tx_c);
+	/*
+	 * Terminating either channel stops both. If they did not stop, the
+	 * DMA may still read or write this transfer's buffers: keep them
+	 * mapped (leak them) and stop using the DMA, rather than let it hit
+	 * unmapped memory.
+	 */
+	if (dmaengine_terminate_sync(gi2c->rx_c) ||
+	    dmaengine_terminate_sync(gi2c->tx_c)) {
+		dev_err(gi2c->se.dev,
+			"GPI DMA did not stop: disabling transfers on this bus\n");
+		gi2c->gpi_dead = true;
+		return ret;
+	}
 	if (gi2c->is_tx_multi_desc_xfer)
 		geni_i2c_gpi_multi_desc_unmap(gi2c, msgs, &peripheral);
 	else
