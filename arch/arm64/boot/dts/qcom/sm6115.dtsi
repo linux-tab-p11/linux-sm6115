@@ -2060,6 +2060,10 @@
 			power-domains = <&rpmpd SM6115_VDDCX>;
 			qcom,gmu = <&gmu_wrapper>;
 
+			interconnects = <&bimc MASTER_GRAPHICS_3D RPM_ALWAYS_TAG
+					 &bimc SLAVE_EBI_CH0 RPM_ALWAYS_TAG>;
+			interconnect-names = "gfx-mem";
+
 			nvmem-cells = <&gpu_speed_bin>;
 			nvmem-cell-names = "speed_bin";
 			#cooling-cells = <2>;
@@ -2075,36 +2079,42 @@
 
 				opp-320000000 {
 					opp-hz = /bits/ 64 <320000000>;
+					opp-peak-kBps = <(451 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_low_svs>;
 					opp-supported-hw = <0x1f>;
 				};
 
 				opp-465000000 {
 					opp-hz = /bits/ 64 <465000000>;
+					opp-peak-kBps = <(768 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_svs>;
 					opp-supported-hw = <0x1f>;
 				};
 
 				opp-600000000 {
 					opp-hz = /bits/ 64 <600000000>;
+					opp-peak-kBps = <(1017 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_svs_plus>;
 					opp-supported-hw = <0x1f>;
 				};
 
 				opp-745000000 {
 					opp-hz = /bits/ 64 <745000000>;
+					opp-peak-kBps = <(1353 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_nom>;
 					opp-supported-hw = <0xf>;
 				};
 
 				opp-820000000 {
 					opp-hz = /bits/ 64 <820000000>;
+					opp-peak-kBps = <(1555 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_nom_plus>;
 					opp-supported-hw = <0x7>;
 				};
 
 				opp-900000000 {
 					opp-hz = /bits/ 64 <900000000>;
+					opp-peak-kBps = <(1804 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_turbo>;
 					opp-supported-hw = <0x7>;
 				};
@@ -2112,12 +2122,14 @@
 				/* Speed bin 2 can reach 950 Mhz instead of 980 like the rest. */
 				opp-950000000 {
 					opp-hz = /bits/ 64 <950000000>;
+					opp-peak-kBps = <(1804 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_turbo_plus>;
 					opp-supported-hw = <0x4>;
 				};
 
 				opp-980000000 {
 					opp-hz = /bits/ 64 <980000000>;
+					opp-peak-kBps = <(1804 * 4 * 1000)>;
 					required-opps = <&rpmpd_opp_turbo_plus>;
 					opp-supported-hw = <0x3>;
 				};
