@@ -980,7 +980,8 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 			dma_async_issue_pending(gi2c->tx_c);
 			time_left = wait_for_completion_timeout(&gi2c->done, XFER_TIMEOUT);
 			if (!time_left) {
-				dev_err(gi2c->se.dev, "%s:I2C timeout\n", __func__);
+				dev_err(gi2c->se.dev, "%s:I2C timeout: msg %d/%d addr 0x%02x flags 0x%04x len %u\n",
+					__func__, i, num, msgs[i].addr, msgs[i].flags, msgs[i].len);
 				gi2c->err = -ETIMEDOUT;
 			}
 		}

@@ -173,6 +173,7 @@ enum CNTXT_OFFS {
 #define GPII_n_CNTXT_SRC_EV_CH_IRQ_CLR_OFFS(n)	(0x230A4 + (0x4000 * (n)))
 
 /* Mask event interrupt register */
+#define GPII_n_CNTXT_SRC_IEOB_IRQ_OFFS(n)	(0x230B0 + (0x4000 * (n)))
 #define GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_OFFS(n)	(0x230B8 + (0x4000 * (n)))
 #define GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_BMSK	BIT(0)
 
@@ -1118,7 +1119,14 @@ static void gpi_process_events(struct gpii *gpii)
 							    &gpi_event->immediate_data_event);
 				break;
 			case QUP_NOTIF_EV_TYPE:
-				dev_dbg(gpii->gpi_dev->dev, "QUP_NOTIF_EV_TYPE\n");
+				/*
+				 * The serial engine reports errors (I2C NACK, bus
+				 * protocol, arbitration) here; dword[0] is its
+				 * status (M_IRQ_STATUS for I2C).
+				 */
+				dev_warn_ratelimited(gpii->gpi_dev->dev,
+						     "QUP notification on ch%u: status %08x\n",
+						     chid, gpi_event->gpi_ere.dword[0]);
 				break;
 			default:
 				dev_dbg(gpii->gpi_dev->dev,
@@ -1461,6 +1469,60 @@ static void gpi_queue_xfer(struct gpii *gpii, struct gchan *gchan,
 	*wp = ch_tre;
 }
 
+/*
+ * Dump the GPII state, as the downstream driver does when a client reports
+ * an error: interrupt status, the error log and, for each channel and the
+ * event ring, the context state with the hardware and software ring
+ * pointers (as ring indices).
+ */
+static void gpi_dump_state(struct gpii *gpii)
+{
+	static DEFINE_RATELIMIT_STATE(rs, 60 * HZ, 4);
+	u32 id = gpii->gpii_id;
+	int i;
+
+	if (!__ratelimit(&rs))
+		return;
+
+	dev_err(gpii->gpi_dev->dev,
+		"gpii%u: type_irq %08x ch_irq %08x ev_irq %08x ieob %08x glob %08x gpii_irq %08x error_log %08x\n",
+		id, gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_TYPE_IRQ_OFFS(id)),
+		gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_SRC_GPII_CH_IRQ_OFFS(id)),
+		gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_SRC_EV_CH_IRQ_OFFS(id)),
+		gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_SRC_IEOB_IRQ_OFFS(id)),
+		gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_GLOB_IRQ_STTS_OFFS(id)),
+		gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_GPII_IRQ_STTS_OFFS(id)),
+		gpi_read_reg(gpii, gpii->regs + GPII_n_ERROR_LOG_OFFS(id)));
+
+	for (i = 0; i < MAX_CHANNELS_PER_GPII; i++) {
+		struct gchan *g = &gpii->gchan[i];
+		struct gpi_ring *r = &g->ch_ring;
+
+		if (!r->base)
+			continue;
+		dev_err(gpii->gpi_dev->dev,
+			"gpii%u ch%d: cntxt0 %08x hw rp %u wp %u, sw rp %lu wp %lu\n",
+			id, i, gpi_read_reg(gpii, g->ch_cntxt_base_reg),
+			(gpi_read_reg(gpii, g->ch_cntxt_base_reg + CNTXT_4_RING_RP_LSB) -
+			 lower_32_bits(r->phys_addr)) / r->el_size,
+			(gpi_read_reg(gpii, g->ch_cntxt_base_reg + CNTXT_6_RING_WP_LSB) -
+			 lower_32_bits(r->phys_addr)) / r->el_size,
+			(unsigned long)((r->rp - r->base) / r->el_size),
+			(unsigned long)((r->wp - r->base) / r->el_size));
+	}
+
+	if (gpii->ev_ring.base)
+		dev_err(gpii->gpi_dev->dev,
+			"gpii%u ev: cntxt0 %08x hw rp %u wp %u, sw rp %lu wp %lu\n",
+			id, gpi_read_reg(gpii, gpii->ev_cntxt_base_reg),
+			(gpi_read_reg(gpii, gpii->ev_ring_rp_lsb_reg) -
+			 lower_32_bits(gpii->ev_ring.phys_addr)) / gpii->ev_ring.el_size,
+			(gpi_read_reg(gpii, gpii->ev_cntxt_base_reg + CNTXT_6_RING_WP_LSB) -
+			 lower_32_bits(gpii->ev_ring.phys_addr)) / gpii->ev_ring.el_size,
+			(unsigned long)((gpii->ev_ring.rp - gpii->ev_ring.base) / gpii->ev_ring.el_size),
+			(unsigned long)((gpii->ev_ring.wp - gpii->ev_ring.base) / gpii->ev_ring.el_size));
+}
+
 /* reset and restart transfer channel */
 static int gpi_terminate_all(struct dma_chan *chan)
 {
@@ -1470,6 +1532,8 @@ static int gpi_terminate_all(struct dma_chan *chan)
 	int ret = 0;
 
 	mutex_lock(&gpii->ctrl_lock);
+	/* Clients terminate after an error: record the state that led to it */
+	gpi_dump_state(gpii);
 
 	/*
 	 * treat both channels as a group if its protocol is not UART
