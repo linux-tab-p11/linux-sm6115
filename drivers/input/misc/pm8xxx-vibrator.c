@@ -106,10 +106,9 @@ static int pm8xxx_vib_set(struct pm8xxx_vib *vib, bool on)
 	if (regs->drv_in_step)
 		vib->level /= VIB_PER_STEP_mV(vib);
 
+	val &= ~regs->drv_mask;
 	if (on)
 		val |= (vib->level << regs->drv_shift) & regs->drv_mask;
-	else
-		val &= ~regs->drv_mask;
 
 	rc = regmap_write(vib->regmap, vib->drv_addr, val);
 	if (rc < 0)
