@@ -146,6 +146,7 @@ struct geni_i2c_dev {
 	bool gpi_dead;
 	void *gpi_bounce;
 	dma_addr_t gpi_bounce_dma;
+	bool gpi_dump_next;
 	struct pm_qos_request pm_qos;
 	bool icc_kept;
 	bool is_tx_multi_desc_xfer;
@@ -892,6 +893,21 @@ static unsigned long geni_i2c_gpi_timeout(struct geni_i2c_dev *gi2c,
 	return usecs_to_jiffies(us + 50 * USEC_PER_MSEC);
 }
 
+/* State of the serial engine, which the GSI drives in GPI mode */
+static void geni_i2c_dump_se(struct geni_i2c_dev *gi2c, const char *when)
+{
+	void __iomem *base = gi2c->se.base;
+
+	dev_err(gi2c->se.dev,
+		"SE %s: status %08x m_irq %08x s_irq %08x ios %08x m_cmd0 %08x gp_len %08x gsi_ev %08x m_en %08x s_en %08x\n",
+		when, readl(base + SE_GENI_STATUS),
+		readl(base + SE_GENI_M_IRQ_STATUS),
+		readl(base + SE_GENI_S_IRQ_STATUS), readl(base + SE_GENI_IOS),
+		readl(base + SE_GENI_M_CMD0), readl(base + SE_GENI_M_GP_LENGTH),
+		readl(base + SE_GSI_EVENT_EN), readl(base + SE_GENI_M_IRQ_EN),
+		readl(base + SE_GENI_S_IRQ_EN));
+}
+
 static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], int num)
 {
 	struct dma_slave_config config = {};
@@ -906,6 +922,11 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 	if (gi2c->gpi_dead)
 		return -EIO;
 
+	if (gi2c->gpi_dump_next) {
+		geni_i2c_dump_se(gi2c, "after recovery");
+		gi2c->gpi_dump_next = false;
+	}
+
 	config.peripheral_config = &peripheral;
 	config.peripheral_size = sizeof(peripheral);
 
@@ -914,6 +935,13 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 	peripheral.high_count = itr->t_high_cnt;
 	peripheral.low_count = itr->t_low_cnt;
 	peripheral.clk_div = itr->clk_div;
+	/*
+	 * Start every transfer with the CONFIG0 TRE. On SM6115, without it,
+	 * the GSI occasionally misses the end of a write to a target other
+	 * than the previous transfer's: the serial engine completes the write
+	 * and holds SCL low, waiting for the read GO TRE that the GSI never
+	 * issues, until the transfer times out.
+	 */
 	peripheral.set_config = 1;
 	peripheral.multi_msg = false;
 
@@ -992,7 +1020,9 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 			time_left = wait_for_completion_timeout(&gi2c->done,
 								geni_i2c_gpi_timeout(gi2c, &msgs[i]));
 			if (!time_left) {
-				dev_err(gi2c->se.dev, "%s:I2C timeout\n", __func__);
+				dev_err(gi2c->se.dev, "%s:I2C timeout: msg %d/%d addr 0x%02x flags 0x%04x len %u\n",
+					__func__, i, num, msgs[i].addr, msgs[i].flags, msgs[i].len);
+				geni_i2c_dump_se(gi2c, "at timeout");
 				gi2c->err = -ETIMEDOUT;
 			}
 		}
@@ -1012,6 +1042,7 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 
 err:
 	dev_err(gi2c->se.dev, "GPI transfer failed: %d\n", ret);
+	gi2c->gpi_dump_next = true;
 	/*
 	 * Terminating either channel resets both. If that fails the DMA may
 	 * still read or write this transfer's buffers: keep them mapped (leak
