@@ -1488,8 +1488,17 @@ static int gpi_terminate_all(struct dma_chan *chan)
 		write_unlock_irq(&gpii->pm_lock);
 
 		/* send command to Stop the channel */
-		ret = gpi_stop_chan(gchan);
+		if (gpi_stop_chan(gchan))
+			ret = -EIO;
 	}
+
+	/*
+	 * A channel that did not stop is reset anyway: the reset is what
+	 * brings the GSI back. It may still run TREs it fetched before, so
+	 * clients must keep the buffers those TREs point to mapped.
+	 */
+	if (ret)
+		dev_warn(gpii->gpi_dev->dev, "channels did not stop, resetting anyway\n");
 
 	/* reset the channels (clears any pending tre) */
 	for (i = schid; i < echid; i++) {
