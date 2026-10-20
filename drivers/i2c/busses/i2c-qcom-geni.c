@@ -876,6 +876,19 @@ out:
 	return ret;
 }
 
+/*
+ * The GSI can stall a transfer, which only a channel reset recovers: give
+ * up after ten times the time on the wire and at least 50 ms, not a second.
+ */
+static unsigned long geni_i2c_gpi_timeout(struct geni_i2c_dev *gi2c,
+					  struct i2c_msg *msg)
+{
+	unsigned int us = (msg->len + 1) * 9 * 10 *
+			  DIV_ROUND_UP(USEC_PER_SEC, gi2c->clk_freq_out);
+
+	return usecs_to_jiffies(us + 50 * USEC_PER_MSEC);
+}
+
 /* State of the serial engine, which the GSI drives in GPI mode */
 static void geni_i2c_dump_se(struct geni_i2c_dev *gi2c, const char *when)
 {
@@ -999,7 +1012,8 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 
 		if (!gi2c->is_tx_multi_desc_xfer) {
 			dma_async_issue_pending(gi2c->tx_c);
-			time_left = wait_for_completion_timeout(&gi2c->done, XFER_TIMEOUT);
+			time_left = wait_for_completion_timeout(&gi2c->done,
+								geni_i2c_gpi_timeout(gi2c, &msgs[i]));
 			if (!time_left) {
 				dev_err(gi2c->se.dev, "%s:I2C timeout: msg %d/%d addr 0x%02x flags 0x%04x len %u\n",
 					__func__, i, num, msgs[i].addr, msgs[i].flags, msgs[i].len);
