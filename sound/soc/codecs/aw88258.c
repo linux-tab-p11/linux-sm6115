@@ -12,6 +12,7 @@
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/property.h>
@@ -60,6 +61,7 @@ struct aw88258 {
 	u8 *regs;			/* register list, 4 bytes per entry */
 	size_t regs_len;
 	bool configured;
+	bool powered;
 	int attenuation;		/* in 0.5 dB steps, negative: as in the ACF */
 };
 
@@ -78,10 +80,29 @@ static int aw88258_reg_to_att(unsigned int val)
 		     AW88258_VOL_MAX);
 }
 
+/*
+ * Only the status registers change behind the driver's back: caching the
+ * rest keeps mute and volume changes to a single write, as reads on the
+ * shared I2C bus are what the GSI occasionally stalls.
+ */
+static bool aw88258_volatile_reg(struct device *dev, unsigned int reg)
+{
+	switch (reg) {
+	case AW88258_ID_REG:
+	case AW88258_SYSST_REG:
+	case AW88258_SYSINT_REG:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static const struct regmap_config aw88258_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 16,
 	.max_register = AW88258_MAX_REG,
+	.volatile_reg = aw88258_volatile_reg,
+	.cache_type = REGCACHE_MAPLE,
 	.val_format_endian = REGMAP_ENDIAN_BIG,
 };
 
@@ -191,8 +212,10 @@ static int aw88258_configure(struct aw88258 *aw)
 	return 0;
 }
 
-static int aw88258_power_on(struct aw88258 *aw)
+/* Returns -ENOLCK if the PLL does not lock, another error if I2C fails */
+static int aw88258_try_power_on(struct aw88258 *aw)
 {
+	unsigned long timeout = jiffies + msecs_to_jiffies(100);
 	unsigned int sysst;
 	int ret;
 
@@ -201,21 +224,45 @@ static int aw88258_power_on(struct aw88258 *aw)
 	if (ret)
 		return ret;
 
+	/* Let the amplifier power up before polling it */
+	usleep_range(10000, 11000);
+
 	/* The PLL locks on the I2S/TDM clocks */
-	ret = regmap_read_poll_timeout(aw->regmap, AW88258_SYSST_REG, sysst,
-				       (sysst & (AW88258_SYSST_PLLS |
-						 AW88258_SYSST_CLKS)) ==
-				       (AW88258_SYSST_PLLS | AW88258_SYSST_CLKS),
-				       2000, 100000);
-	if (ret) {
-		dev_err(aw->dev, "no clock lock, status %#06x\n", sysst);
-		regmap_set_bits(aw->regmap, AW88258_SYSCTRL_REG,
-				AW88258_SYSCTRL_PWDN);
-		return ret;
+	for (;;) {
+		ret = regmap_read(aw->regmap, AW88258_SYSST_REG, &sysst);
+		if (ret)
+			return ret;
+		if ((sysst & (AW88258_SYSST_PLLS | AW88258_SYSST_CLKS)) ==
+		    (AW88258_SYSST_PLLS | AW88258_SYSST_CLKS))
+			break;
+		if (time_after(jiffies, timeout)) {
+			dev_err(aw->dev, "no clock lock, status %#06x\n", sysst);
+			regmap_set_bits(aw->regmap, AW88258_SYSCTRL_REG,
+					AW88258_SYSCTRL_PWDN);
+			return -ENOLCK;
+		}
+		usleep_range(5000, 6000);
 	}
 
-	return regmap_clear_bits(aw->regmap, AW88258_SYSCTRL2_REG,
-				 AW88258_SYSCTRL2_HMUTE);
+	return 0;
+}
+
+static int aw88258_power_on(struct aw88258 *aw)
+{
+	int tries = 0, ret;
+
+	/*
+	 * A transfer on the shared I2C bus can fail while the bus recovers
+	 * from a stall: start over rather than fail the stream.
+	 */
+	do {
+		ret = aw88258_try_power_on(aw);
+	} while (ret && ret != -ENOLCK && ++tries < 3);
+
+	if (ret && ret != -ENOLCK)
+		dev_err(aw->dev, "cannot power on: %d\n", ret);
+
+	return ret;
 }
 
 static void aw88258_power_off(struct aw88258 *aw)
@@ -225,20 +272,45 @@ static void aw88258_power_off(struct aw88258 *aw)
 	regmap_set_bits(aw->regmap, AW88258_SYSCTRL_REG, AW88258_SYSCTRL_PWDN);
 }
 
+/*
+ * The amplifier is powered by DAPM, which keeps it on for pmdown_time after
+ * a stream stops: back to back streams only toggle the mute.
+ */
+static int aw88258_pa_event(struct snd_soc_dapm_widget *w,
+			    struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct aw88258 *aw = snd_soc_component_get_drvdata(component);
+	int ret = 0;
+
+	mutex_lock(&aw->lock);
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		if (!aw->configured)
+			ret = aw88258_configure(aw);
+		if (!ret)
+			ret = aw88258_power_on(aw);
+		aw->powered = !ret;
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		aw88258_power_off(aw);
+		aw->powered = false;
+		break;
+	}
+	mutex_unlock(&aw->lock);
+
+	return ret;
+}
+
 static int aw88258_mute(struct snd_soc_dai *dai, int mute, int stream)
 {
 	struct aw88258 *aw = snd_soc_component_get_drvdata(dai->component);
 	int ret = 0;
 
 	mutex_lock(&aw->lock);
-	if (mute) {
-		aw88258_power_off(aw);
-	} else {
-		if (!aw->configured)
-			ret = aw88258_configure(aw);
-		if (!ret)
-			ret = aw88258_power_on(aw);
-	}
+	if (aw->powered)
+		ret = regmap_assign_bits(aw->regmap, AW88258_SYSCTRL2_REG,
+					 AW88258_SYSCTRL2_HMUTE, mute);
 	mutex_unlock(&aw->lock);
 
 	return ret;
@@ -330,11 +402,15 @@ static const struct snd_kcontrol_new aw88258_controls[] = {
 
 static const struct snd_soc_dapm_widget aw88258_widgets[] = {
 	SND_SOC_DAPM_AIF_IN("AIF IN", "Playback", 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_OUT_DRV_E("PA", SND_SOC_NOPM, 0, 0, NULL, 0,
+			       aw88258_pa_event,
+			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_OUTPUT("SPK"),
 };
 
 static const struct snd_soc_dapm_route aw88258_routes[] = {
-	{ "SPK", NULL, "AIF IN" },
+	{ "PA", NULL, "AIF IN" },
+	{ "SPK", NULL, "PA" },
 };
 
 static const struct snd_soc_component_driver aw88258_component = {
