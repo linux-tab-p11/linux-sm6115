@@ -139,6 +139,8 @@ struct geni_i2c_dev {
 	bool no_dma;
 	bool gpi_mode;
 	bool gpi_dead;
+	void *gpi_bounce;
+	dma_addr_t gpi_bounce_dma;
 	bool gpi_config_sent;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
@@ -618,16 +620,36 @@ static void i2c_gpi_cb_result(void *cb, const struct dmaengine_result *result)
 	complete(&gi2c->done);
 }
 
+/*
+ * The GSI can use transfer TREs it fetched from the ring before they were
+ * rewritten, so it may read or write the buffer of an earlier transfer.
+ * With per-transfer DMA mappings that buffer is no longer mapped and the
+ * access is an SMMU fault that hangs the system (the downstream kernel maps
+ * these buffers with "fastmap", which leaves them in place for a while).
+ * Messages that fit use slots of a buffer that stays mapped instead.
+ */
+#define GPI_BOUNCE_SLOTS	16
+#define GPI_BOUNCE_SLOT_SIZE	256
+
+static bool geni_i2c_gpi_is_bounce(struct geni_i2c_dev *gi2c, void *buf)
+{
+	return gi2c->gpi_bounce && buf >= gi2c->gpi_bounce &&
+	       buf < gi2c->gpi_bounce + GPI_BOUNCE_SLOTS * GPI_BOUNCE_SLOT_SIZE;
+}
+
 static void geni_i2c_gpi_unmap(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 			       void *tx_buf, dma_addr_t tx_addr,
 			       void *rx_buf, dma_addr_t rx_addr)
 {
-	if (tx_buf) {
+	if (tx_buf && !geni_i2c_gpi_is_bounce(gi2c, tx_buf)) {
 		dma_unmap_single(gi2c->se.dev->parent, tx_addr, msg->len, DMA_TO_DEVICE);
 		i2c_put_dma_safe_msg_buf(tx_buf, msg, !gi2c->err);
 	}
 
-	if (rx_buf) {
+	if (rx_buf && geni_i2c_gpi_is_bounce(gi2c, rx_buf)) {
+		if (!gi2c->err)
+			memcpy(msg->buf, rx_buf, msg->len);
+	} else if (rx_buf) {
 		dma_unmap_single(gi2c->se.dev->parent, rx_addr, msg->len, DMA_FROM_DEVICE);
 		i2c_put_dma_safe_msg_buf(rx_buf, msg, !gi2c->err);
 	}
@@ -728,16 +750,25 @@ static int geni_i2c_gpi(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[],
 		goto skip_tx_dma_map;
 	}
 
+	if (op == I2C_WRITE)
+		map_dirn = DMA_TO_DEVICE;
+	else
+		map_dirn = DMA_FROM_DEVICE;
+
+	if (gi2c->gpi_bounce && msg_idx < GPI_BOUNCE_SLOTS &&
+	    msgs[msg_idx].len <= GPI_BOUNCE_SLOT_SIZE) {
+		dma_buf = gi2c->gpi_bounce + msg_idx * GPI_BOUNCE_SLOT_SIZE;
+		addr = gi2c->gpi_bounce_dma + msg_idx * GPI_BOUNCE_SLOT_SIZE;
+		if (op == I2C_WRITE)
+			memcpy(dma_buf, msgs[msg_idx].buf, msgs[msg_idx].len);
+		goto skip_tx_dma_map;
+	}
+
 	dma_buf = i2c_get_dma_safe_msg_buf(&msgs[msg_idx], 1);
 	if (!dma_buf) {
 		ret = -ENOMEM;
 		goto out;
 	}
-
-	if (op == I2C_WRITE)
-		map_dirn = DMA_TO_DEVICE;
-	else
-		map_dirn = DMA_FROM_DEVICE;
 
 	addr = dma_map_single(gi2c->se.dev->parent, dma_buf,
 			      msgs[msg_idx].len, map_dirn);
@@ -833,7 +864,7 @@ skip_tx_dma_map:
 
 err_config:
 	/* Avoid DMA unmap as the write operation skipped DMA mapping */
-	if (dma_buf) {
+	if (dma_buf && !geni_i2c_gpi_is_bounce(gi2c, dma_buf)) {
 		dma_unmap_single(gi2c->se.dev->parent, addr,
 				 msgs[msg_idx].len, map_dirn);
 		i2c_put_dma_safe_msg_buf(dma_buf, &msgs[msg_idx], false);
@@ -1061,6 +1092,12 @@ static const struct i2c_algorithm geni_i2c_algo = {
 
 static void release_gpi_dma(struct geni_i2c_dev *gi2c)
 {
+	if (gi2c->gpi_bounce)
+		dma_free_coherent(gi2c->se.dev->parent,
+				  GPI_BOUNCE_SLOTS * GPI_BOUNCE_SLOT_SIZE,
+				  gi2c->gpi_bounce, gi2c->gpi_bounce_dma);
+	gi2c->gpi_bounce = NULL;
+
 	if (gi2c->rx_c)
 		dma_release_channel(gi2c->rx_c);
 
@@ -1086,6 +1123,12 @@ static int setup_gpi_dma(struct geni_i2c_dev *gi2c)
 				    "Failed to get rx DMA ch\n");
 		goto err_rx;
 	}
+
+	gi2c->gpi_bounce = dma_alloc_coherent(gi2c->se.dev->parent,
+					      GPI_BOUNCE_SLOTS * GPI_BOUNCE_SLOT_SIZE,
+					      &gi2c->gpi_bounce_dma, GFP_KERNEL);
+	if (!gi2c->gpi_bounce)
+		dev_warn(gi2c->se.dev, "no persistent GPI buffer, mapping every transfer\n");
 
 	dev_dbg(gi2c->se.dev, "Grabbed GPI dma channels\n");
 	return 0;
