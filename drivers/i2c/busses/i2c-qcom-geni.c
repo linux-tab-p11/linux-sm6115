@@ -142,6 +142,7 @@ struct geni_i2c_dev {
 	void *gpi_bounce;
 	dma_addr_t gpi_bounce_dma;
 	bool gpi_config_sent;
+	bool gpi_dump_next;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
 	struct geni_i2c_gpi_multi_desc_xfer i2c_multi_desc_config;
@@ -875,6 +876,21 @@ out:
 	return ret;
 }
 
+/* State of the serial engine, which the GSI drives in GPI mode */
+static void geni_i2c_dump_se(struct geni_i2c_dev *gi2c, const char *when)
+{
+	void __iomem *base = gi2c->se.base;
+
+	dev_err(gi2c->se.dev,
+		"SE %s: status %08x m_irq %08x s_irq %08x ios %08x m_cmd0 %08x gp_len %08x gsi_ev %08x m_en %08x s_en %08x\n",
+		when, readl(base + SE_GENI_STATUS),
+		readl(base + SE_GENI_M_IRQ_STATUS),
+		readl(base + SE_GENI_S_IRQ_STATUS), readl(base + SE_GENI_IOS),
+		readl(base + SE_GENI_M_CMD0), readl(base + SE_GENI_M_GP_LENGTH),
+		readl(base + SE_GSI_EVENT_EN), readl(base + SE_GENI_M_IRQ_EN),
+		readl(base + SE_GENI_S_IRQ_EN));
+}
+
 static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], int num)
 {
 	struct dma_slave_config config = {};
@@ -888,6 +904,11 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 
 	if (gi2c->gpi_dead)
 		return -EIO;
+
+	if (gi2c->gpi_dump_next) {
+		geni_i2c_dump_se(gi2c, "after recovery");
+		gi2c->gpi_dump_next = false;
+	}
 
 	config.peripheral_config = &peripheral;
 	config.peripheral_size = sizeof(peripheral);
@@ -982,6 +1003,7 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 			if (!time_left) {
 				dev_err(gi2c->se.dev, "%s:I2C timeout: msg %d/%d addr 0x%02x flags 0x%04x len %u\n",
 					__func__, i, num, msgs[i].addr, msgs[i].flags, msgs[i].len);
+				geni_i2c_dump_se(gi2c, "at timeout");
 				gi2c->err = -ETIMEDOUT;
 			}
 		}
@@ -1003,6 +1025,7 @@ err:
 	dev_err(gi2c->se.dev, "GPI transfer failed: %d\n", ret);
 	/* resend the configuration after an error */
 	gi2c->gpi_config_sent = false;
+	gi2c->gpi_dump_next = true;
 	/*
 	 * Terminating either channel resets both. If that fails the DMA may
 	 * still read or write this transfer's buffers: keep them mapped (leak
