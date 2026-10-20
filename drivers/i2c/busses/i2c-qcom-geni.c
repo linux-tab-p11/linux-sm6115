@@ -918,6 +918,9 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 		gi2c->cur = &msgs[i];
 		gi2c->err = 0;
 		reinit_completion(&gi2c->done);
+		/* buffers of this message only: a read leaves no TX buffer */
+		tx_buf = NULL;
+		rx_buf = NULL;
 		dev_dbg(gi2c->se.dev, "msg[%d].len:%d\n", i, gi2c->cur->len);
 
 		peripheral.stretch = 0;
