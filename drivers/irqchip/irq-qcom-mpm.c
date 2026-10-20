@@ -4,6 +4,7 @@
  * Copyright (c) 2010-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <clocksource/arm_arch_timer.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/init.h>
@@ -21,6 +22,7 @@
 #include <linux/slab.h>
 #include <linux/soc/qcom/irq.h>
 #include <linux/spinlock.h>
+#include <linux/suspend.h>
 
 /*
  * This is the driver for Qualcomm MPM (MSM Power Manager) interrupt controller,
@@ -62,6 +64,9 @@
  *    n = DIV_ROUND_UP(pin_cnt, 32)
  *
  */
+
+#define MPM_REG_TIMER0		0x00
+#define MPM_REG_TIMER1		0x04
 
 #define MPM_REG_ENABLE		0
 #define MPM_REG_FALLING_EDGE	1
@@ -292,11 +297,44 @@ static irqreturn_t qcom_mpm_handler(int irq, void *dev_id)
 	return ret;
 }
 
+/*
+ * Tell the RPM when to wake the system up. With the whole APSS power
+ * collapsed (system sleep) the CPU and broadcast timers cannot raise an
+ * interrupt: the RPM wakes the APSS at the time in TIMER0/TIMER1, in arch
+ * timer cycles. Left unset, a system with only timers pending sleeps until
+ * some other wakeup interrupt arrives, possibly never.
+ */
+static void mpm_write_next_wakeup(struct qcom_mpm_priv *priv)
+{
+	struct generic_pm_domain *genpd = &priv->genpd;
+	u64 cycles = U64_MAX;
+	ktime_t now, wakeup;
+	s64 delta;
+
+	/* Timekeeping is suspended: no hrtimer can expire */
+	if (pm_suspend_in_progress() || !genpd->gd)
+		goto out;
+
+	wakeup = genpd->gd->next_hrtimer;
+	if (wakeup == KTIME_MAX)
+		goto out;
+
+	now = ktime_get();
+	delta = max_t(s64, ktime_to_ns(ktime_sub(wakeup, now)), 0);
+	cycles = arch_timer_read_counter() +
+		 mul_u64_u32_div(delta, arch_timer_get_rate(), NSEC_PER_SEC);
+out:
+	writel_relaxed(lower_32_bits(cycles), priv->base + MPM_REG_TIMER0);
+	writel_relaxed(upper_32_bits(cycles), priv->base + MPM_REG_TIMER1);
+}
+
 static int mpm_pd_power_off(struct generic_pm_domain *genpd)
 {
 	struct qcom_mpm_priv *priv = container_of(genpd, struct qcom_mpm_priv,
 						  genpd);
 	int i, ret;
+
+	mpm_write_next_wakeup(priv);
 
 	for (i = 0; i < priv->reg_stride; i++)
 		qcom_mpm_write(priv, MPM_REG_STATUS, i, 0);
@@ -416,14 +454,18 @@ static int qcom_mpm_probe(struct platform_device *pdev, struct device_node *pare
 		return irq;
 
 	genpd = &priv->genpd;
-	genpd->flags = GENPD_FLAG_IRQ_SAFE;
+	/*
+	 * A CPU domain with the CPU governor: genpd then tracks the next
+	 * hrtimer of the CPUs below it, for mpm_write_next_wakeup().
+	 */
+	genpd->flags = GENPD_FLAG_IRQ_SAFE | GENPD_FLAG_CPU_DOMAIN;
 	genpd->power_off = mpm_pd_power_off;
 
 	genpd->name = devm_kasprintf(dev, GFP_KERNEL, "%s", dev_name(dev));
 	if (!genpd->name)
 		return -ENOMEM;
 
-	ret = pm_genpd_init(genpd, NULL, false);
+	ret = pm_genpd_init(genpd, &pm_domain_cpu_gov, false);
 	if (ret) {
 		dev_err(dev, "failed to init genpd: %d\n", ret);
 		return ret;
