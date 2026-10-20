@@ -1003,15 +1003,14 @@ err:
 	/* resend the configuration after an error */
 	gi2c->gpi_config_sent = false;
 	/*
-	 * Terminating either channel stops both. If they did not stop, the
-	 * DMA may still read or write this transfer's buffers: keep them
-	 * mapped (leak them) and stop using the DMA, rather than let it hit
-	 * unmapped memory.
+	 * Terminating either channel resets both. If that fails the DMA may
+	 * still read or write this transfer's buffers: keep them mapped (leak
+	 * them) and stop using the DMA, rather than let it hit unmapped memory.
 	 */
 	if (dmaengine_terminate_sync(gi2c->rx_c) ||
 	    dmaengine_terminate_sync(gi2c->tx_c)) {
 		dev_err(gi2c->se.dev,
-			"GPI DMA did not stop: disabling transfers on this bus\n");
+			"GPI DMA did not recover: disabling transfers on this bus\n");
 		gi2c->gpi_dead = true;
 		return ret;
 	}

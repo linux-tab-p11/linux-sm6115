@@ -1493,17 +1493,13 @@ static int gpi_terminate_all(struct dma_chan *chan)
 	}
 
 	/*
-	 * A channel that did not stop may still be running its transfer:
-	 * resetting and restarting it lets the GSI fetch stale TREs and DMA
-	 * from buffers the client has already unmapped, an SMMU fault that
-	 * hangs the system. Leave the channels stopped and report the error,
-	 * so that the client keeps its buffers mapped.
+	 * A channel that did not stop is reset anyway, as the downstream
+	 * driver does: the reset is what brings the GSI back. It may still
+	 * run TREs it fetched before, so clients must keep the buffers those
+	 * TREs point to mapped.
 	 */
-	if (ret) {
-		dev_err(gpii->gpi_dev->dev,
-			"channels did not stop, leaving them stopped\n");
-		goto terminate_exit;
-	}
+	if (ret)
+		dev_warn(gpii->gpi_dev->dev, "channels did not stop, resetting anyway\n");
 
 	/* reset the channels (clears any pending tre) */
 	for (i = schid; i < echid; i++) {
