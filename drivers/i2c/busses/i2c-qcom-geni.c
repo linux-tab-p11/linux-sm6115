@@ -139,6 +139,7 @@ struct geni_i2c_dev {
 	bool no_dma;
 	bool gpi_mode;
 	bool gpi_dead;
+	bool gpi_config_sent;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
 	struct geni_i2c_gpi_multi_desc_xfer i2c_multi_desc_config;
@@ -767,6 +768,8 @@ skip_tx_dma_map:
 		goto err_config;
 	}
 
+	if (peripheral->set_config)
+		gi2c->gpi_config_sent = true;
 	peripheral->set_config = 0;
 	peripheral->multi_msg = true;
 
@@ -863,7 +866,13 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 	peripheral.high_count = itr->t_high_cnt;
 	peripheral.low_count = itr->t_low_cnt;
 	peripheral.clk_div = itr->clk_div;
-	peripheral.set_config = 1;
+	/*
+	 * Send the CONFIG0 TRE once, like the downstream driver does: the
+	 * serial engine keeps it, and reconfiguring it at every transfer,
+	 * while the GSI may still be retiring the previous linked read, can
+	 * leave a later read with its RX DMA TRE never fetched.
+	 */
+	peripheral.set_config = !gi2c->gpi_config_sent;
 	peripheral.multi_msg = false;
 
 	trace_geni_i2c_bus_setup(gi2c->se.dev, gi2c->clk_freq_out,
@@ -957,6 +966,8 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 
 err:
 	dev_err(gi2c->se.dev, "GPI transfer failed: %d\n", ret);
+	/* resend the configuration after an error */
+	gi2c->gpi_config_sent = false;
 	/*
 	 * Terminating either channel stops both. If they did not stop, the
 	 * DMA may still read or write this transfer's buffers: keep them
