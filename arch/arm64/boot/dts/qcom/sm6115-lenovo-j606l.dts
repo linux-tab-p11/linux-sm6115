@@ -286,6 +286,84 @@
 			wakeup-event-action = <EV_ACT_DEASSERTED>;
 		};
 	};
+
+	/*
+	 * The board thermistors, as the vendor kernel reports them; their only
+	 * trip is a placeholder, nothing throttles on them yet.
+	 */
+	thermal-zones {
+		xo-therm-thermal {
+			thermal-sensors = <&pm6125_adc_tm 0>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		pa0-therm-thermal {
+			thermal-sensors = <&pm6125_adc_tm 1>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		quiet-therm-thermal {
+			thermal-sensors = <&pm6125_adc_tm 2>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		pa1-therm-thermal {
+			thermal-sensors = <&pm6125_adc_tm 3>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		conn-therm-thermal {
+			thermal-sensors = <&pmi632_adc_tm 0>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		skin-therm-thermal {
+			thermal-sensors = <&pmi632_adc_tm 1>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+	};
 };
 
 /* A Himax HX83102E TDDI panel instead of the NT36523W of the J606F */
@@ -320,6 +398,129 @@
 	/* For the input current advertised on the USB-C port */
 	power-supplies = <&fusb302>;
 	status = "okay";
+};
+
+/* Board thermistors, with a 100k pull-up, read ratiometrically */
+&pm6125_adc {
+	pinctrl-0 = <&rf_pa1_therm>;
+	pinctrl-names = "default";
+
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pa_therm0";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "quiet_therm";
+	};
+
+	channel@55 {
+		reg = <ADC5_GPIO4_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "rf_pa1_therm";
+	};
+};
+
+&pm6125_adc_tm {
+	status = "okay";
+
+	xo-therm@0 {
+		reg = <0>;
+		io-channels = <&pm6125_adc ADC5_XO_THERM_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	pa-therm0@1 {
+		reg = <1>;
+		io-channels = <&pm6125_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	quiet-therm@2 {
+		reg = <2>;
+		io-channels = <&pm6125_adc ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	rf-pa1-therm@3 {
+		reg = <3>;
+		io-channels = <&pm6125_adc ADC5_GPIO4_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pmi632_adc {
+	pinctrl-0 = <&conn_therm>, <&skin_therm>;
+	pinctrl-names = "default";
+
+	channel@52 {
+		reg = <ADC5_GPIO1_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "conn_therm";
+	};
+
+	channel@53 {
+		reg = <ADC5_GPIO2_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "skin_therm";
+	};
+};
+
+&pmi632_adc_tm {
+	status = "okay";
+
+	conn-therm@0 {
+		reg = <0>;
+		io-channels = <&pmi632_adc ADC5_GPIO1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	skin-therm@1 {
+		reg = <1>;
+		io-channels = <&pmi632_adc ADC5_GPIO2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm6125_gpios {
+	rf_pa1_therm: rf-pa1-therm-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-high-impedance;
+	};
+};
+
+&pmi632_gpios {
+	conn_therm: conn-therm-state {
+		pins = "gpio1";
+		function = "normal";
+		bias-high-impedance;
+	};
+
+	skin_therm: skin-therm-state {
+		pins = "gpio3";
+		function = "normal";
+		bias-high-impedance;
+	};
 };
 
 /* Firmware from the vendor partition, in its split .mdt format */
