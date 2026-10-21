@@ -16,11 +16,13 @@
 #include <linux/minmax.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/thermal.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -436,6 +438,11 @@ struct smb_match_data;
  * @alert_low_fv_uv:	Float voltage below @temp_alert_min, if > 0
  * @alert_high_fcc_ua:	Fast charge current above @temp_alert_max, if > 0
  * @alert_high_fv_uv:	Float voltage above @temp_alert_max, if > 0
+ * @limits_lock:	Serializes applying the temperature and cooling limits
+ * @thermal_fcc_ua:	Fast charge current of each cooling state from 1, 0 to
+ *			stop charging
+ * @thermal_levels:	Number of entries in @thermal_fcc_ua
+ * @thermal_state:	Current cooling state, 0 for no limit
  * @cable_irq:		USB plugin IRQ
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
@@ -488,6 +495,10 @@ struct smb_chip {
 	int alert_low_fv_uv;
 	int alert_high_fcc_ua;
 	int alert_high_fv_uv;
+	struct mutex limits_lock;
+	u32 *thermal_fcc_ua;
+	unsigned int thermal_levels;
+	unsigned long thermal_state;
 	int cable_irq;
 	bool wakeup_enabled;
 
@@ -1171,6 +1182,16 @@ static int smb_apply_temp_zone(struct smb_chip *chip, enum smb_temp_zone zone)
 	if (warm && chip->alert_high_fv_uv > 0 && fv_uv)
 		fv_uv = min(fv_uv, chip->alert_high_fv_uv);
 
+	/* A thermal zone can lower the current further, or stop charging */
+	if (chip->thermal_state) {
+		int limit_ua = chip->thermal_fcc_ua[chip->thermal_state - 1];
+
+		if (limit_ua)
+			fcc_ua = min(fcc_ua, limit_ua);
+		else
+			enable = false;
+	}
+
 	/* Stop charging before lowering the limits, restart it after */
 	if (!enable) {
 		rc = regmap_update_bits(chip->regmap,
@@ -1232,6 +1253,7 @@ static void smb_jeita_work(struct work_struct *work)
 						SMB_JEITA_HYST_DECIDEG);
 	}
 
+	mutex_lock(&chip->limits_lock);
 	if (zone != prev) {
 		rc = smb_apply_temp_zone(chip, zone);
 		if (rc < 0) {
@@ -1249,9 +1271,127 @@ static void smb_jeita_work(struct work_struct *work)
 			power_supply_changed(chip->chg_psy);
 		}
 	}
+	mutex_unlock(&chip->limits_lock);
 
 	queue_delayed_work(system_freezable_wq, &chip->jeita_work,
 			   msecs_to_jiffies(SMB_JEITA_POLL_MS));
+}
+
+static int smb_get_max_state(struct thermal_cooling_device *cdev,
+			     unsigned long *state)
+{
+	struct smb_chip *chip = cdev->devdata;
+
+	*state = chip->thermal_levels;
+	return 0;
+}
+
+static int smb_get_cur_state(struct thermal_cooling_device *cdev,
+			     unsigned long *state)
+{
+	struct smb_chip *chip = cdev->devdata;
+
+	*state = READ_ONCE(chip->thermal_state);
+	return 0;
+}
+
+static int smb_set_cur_state(struct thermal_cooling_device *cdev,
+			     unsigned long state)
+{
+	struct smb_chip *chip = cdev->devdata;
+	unsigned long prev;
+	int rc = 0;
+
+	if (state > chip->thermal_levels)
+		return -EINVAL;
+
+	mutex_lock(&chip->limits_lock);
+	prev = chip->thermal_state;
+	if (state != prev) {
+		WRITE_ONCE(chip->thermal_state, state);
+		rc = smb_apply_temp_zone(chip, chip->temp_zone);
+		if (rc < 0)
+			WRITE_ONCE(chip->thermal_state, prev);
+	}
+	mutex_unlock(&chip->limits_lock);
+
+	if (rc < 0) {
+		dev_err(chip->dev, "Couldn't apply cooling state %lu: %d\n",
+			state, rc);
+		return rc;
+	}
+
+	if (state == prev)
+		return 0;
+
+	if (!state)
+		dev_info(chip->dev, "thermal limit removed\n");
+	else if (!chip->thermal_fcc_ua[state - 1])
+		dev_info(chip->dev, "thermal limit: charging stopped\n");
+	else
+		dev_info(chip->dev, "thermal limit: %u uA\n",
+			 chip->thermal_fcc_ua[state - 1]);
+	power_supply_changed(chip->chg_psy);
+
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops smb_cooling_ops = {
+	.get_max_state = smb_get_max_state,
+	.get_cur_state = smb_get_cur_state,
+	.set_cur_state = smb_set_cur_state,
+};
+
+/*
+ * Register as a cooling device when the device tree gives the fast charge
+ * current of each cooling state, so that thermal zones can limit charging.
+ */
+static int smb_thermal_init(struct smb_chip *chip)
+{
+	static const char *prop = "qcom,thermal-mitigation-microamp";
+	struct thermal_cooling_device *cdev;
+	int count, i, rc;
+
+	if (!device_property_present(chip->dev, prop))
+		return 0;
+
+	if (chip->gen != SMB5)
+		return dev_err_probe(chip->dev, -EINVAL,
+				     "%s is only supported on SMB5\n", prop);
+
+	count = device_property_count_u32(chip->dev, prop);
+	if (count <= 0)
+		return dev_err_probe(chip->dev, count ? count : -EINVAL,
+				     "invalid %s\n", prop);
+
+	chip->thermal_fcc_ua = devm_kcalloc(chip->dev, count,
+					    sizeof(*chip->thermal_fcc_ua),
+					    GFP_KERNEL);
+	if (!chip->thermal_fcc_ua)
+		return -ENOMEM;
+
+	rc = device_property_read_u32_array(chip->dev, prop,
+					    chip->thermal_fcc_ua, count);
+	if (rc < 0)
+		return dev_err_probe(chip->dev, rc, "couldn't read %s\n", prop);
+
+	for (i = 0; i < count; i++)
+		if (chip->thermal_fcc_ua[i] > chip->match_data->fcc_max_ua)
+			return dev_err_probe(chip->dev, -EINVAL,
+					     "%s: %u uA exceeds %u uA\n", prop,
+					     chip->thermal_fcc_ua[i],
+					     chip->match_data->fcc_max_ua);
+
+	chip->thermal_levels = count;
+
+	cdev = devm_thermal_of_cooling_device_register(chip->dev, 0,
+						       chip->chg_psy->desc->name,
+						       chip, &smb_cooling_ops);
+	if (IS_ERR(cdev))
+		return dev_err_probe(chip->dev, PTR_ERR(cdev),
+				     "Failed to register cooling device\n");
+
+	return 0;
 }
 
 static int smb_power_supply_init(struct power_supply *psy)
@@ -1713,6 +1853,10 @@ static int smb_probe(struct platform_device *pdev)
 	chip->temp_zone = SMB_TEMP_NORMAL;
 
 	chip->dev = &pdev->dev;
+	rc = devm_mutex_init(chip->dev, &chip->limits_lock);
+	if (rc)
+		return rc;
+
 	chip->name = pdev->name;
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
@@ -1817,6 +1961,10 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
 	smp_store_release(&chip->status_work_ready, true);
+
+	rc = smb_thermal_init(chip);
+	if (rc)
+		return rc;
 
 	if (chip->jeita_enabled) {
 		rc = devm_delayed_work_autocancel(chip->dev, &chip->jeita_work,
