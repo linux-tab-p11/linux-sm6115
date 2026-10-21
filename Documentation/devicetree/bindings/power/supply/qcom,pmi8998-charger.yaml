@@ -46,6 +46,19 @@ properties:
 
   monitored-battery: true
 
+  '#cooling-cells':
+    const: 2
+
+  qcom,thermal-mitigation-microamp:
+    description:
+      Fast charge current limit of each cooling state, starting from state 1;
+      a limit of 0 stops charging. State 0 does not limit charging.
+    minItems: 1
+    maxItems: 16
+
+dependencies:
+  '#cooling-cells': [ 'qcom,thermal-mitigation-microamp' ]
+
 required:
   - compatible
   - reg
