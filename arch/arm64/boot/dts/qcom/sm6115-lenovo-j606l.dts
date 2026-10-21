@@ -288,8 +288,8 @@
 	};
 
 	/*
-	 * The board thermistors; their only trip is a placeholder, nothing
-	 * throttles on them yet.
+	 * The board thermistors. Only the quiet thermistor, near the battery,
+	 * limits charging; the trip of the others is a placeholder.
 	 */
 	thermal-zones {
 		xo-therm-thermal {
@@ -317,13 +317,54 @@
 		};
 
 		quiet-therm-thermal {
+			polling-delay-passive = <2000>;
 			thermal-sensors = <&pm6125_adc_tm 2>;
 
 			trips {
-				trip-point0 {
-					temperature = <125000>;
+				quiet_batt0: trip-point0 {
+					temperature = <37000>;
 					hysteresis = <1000>;
 					type = "passive";
+				};
+
+				quiet_batt1: trip-point1 {
+					temperature = <41000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				quiet_batt2: trip-point2 {
+					temperature = <56000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				quiet_batt3: trip-point3 {
+					temperature = <62000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&quiet_batt0>;
+					cooling-device = <&pmi632_charger 1 1>;
+				};
+
+				map1 {
+					trip = <&quiet_batt1>;
+					cooling-device = <&pmi632_charger 2 2>;
+				};
+
+				map2 {
+					trip = <&quiet_batt2>;
+					cooling-device = <&pmi632_charger 3 3>;
+				};
+
+				map3 {
+					trip = <&quiet_batt3>;
+					cooling-device = <&pmi632_charger 4 4>;
 				};
 			};
 		};
@@ -397,6 +438,9 @@
 	monitored-battery = <&battery>;
 	/* For the input current advertised on the USB-C port */
 	power-supplies = <&fusb302>;
+	/* The vendor limits for the quiet thermistor, the last stops charging */
+	qcom,thermal-mitigation-microamp = <1600000 1100000 500000 0>;
+	#cooling-cells = <2>;
 	status = "okay";
 };
 
