@@ -1067,6 +1067,8 @@ struct dwc3_glue_ops {
  * @role_switch_default_mode: default operation mode of controller while
  *			usb role is USB_ROLE_NONE.
  * @usb_psy: pointer to power supply interface.
+ * @host_ws: keeps the system awake while a USB host is connected in
+ *	     device mode
  * @usb_psy_name: name of the USB power supply
  * @psy_nb: power supply notifier block
  * @vbus_draw_work: Work to set the vbus drawing limit
@@ -1268,6 +1270,7 @@ struct dwc3 {
 	enum usb_dr_mode	role_switch_default_mode;
 
 	struct power_supply	*usb_psy;
+	struct wakeup_source	*host_ws;
 	const char		*usb_psy_name;
 	struct notifier_block	psy_nb;
 	struct work_struct	vbus_draw_work;
@@ -1696,6 +1699,7 @@ int dwc3_send_gadget_generic_command(struct dwc3 *dwc, unsigned int cmd,
 		u32 param);
 void dwc3_gadget_clear_tx_fifos(struct dwc3 *dwc);
 void dwc3_remove_requests(struct dwc3 *dwc, struct dwc3_ep *dep, int status);
+void dwc3_gadget_host_awake(struct dwc3 *dwc, bool awake);
 #else
 static inline int dwc3_gadget_init(struct dwc3 *dwc)
 { return 0; }
@@ -1716,6 +1720,8 @@ static inline int dwc3_send_gadget_generic_command(struct dwc3 *dwc,
 		int cmd, u32 param)
 { return 0; }
 static inline void dwc3_gadget_clear_tx_fifos(struct dwc3 *dwc)
+{ }
+static inline void dwc3_gadget_host_awake(struct dwc3 *dwc, bool awake)
 { }
 #endif
 
