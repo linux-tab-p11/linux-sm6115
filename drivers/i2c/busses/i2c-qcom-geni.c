@@ -6,17 +6,21 @@
 
 #include <linux/acpi.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/dmaengine.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma/qcom-gpi-dma.h>
 #include <linux/err.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/soc/qcom/geni-se.h>
 #include <linux/spinlock.h>
 #include <linux/units.h>
@@ -147,6 +151,7 @@ struct geni_i2c_dev {
 	u32 num_msgs;
 	struct geni_i2c_gpi_multi_desc_xfer i2c_multi_desc_config;
 	const struct geni_i2c_desc *dev_data;
+	struct i2c_bus_recovery_info rinfo;
 };
 
 struct geni_i2c_err_log {
@@ -1085,6 +1090,41 @@ static int geni_i2c_fifo_xfer(struct geni_i2c_dev *gi2c,
 	return num;
 }
 
+/*
+ * A target that stops in the middle of a byte holds SDA low until it gets
+ * the rest of its clocks: every transfer then fails with arbitration lost,
+ * and the serial engine can not clock the bus out of it on its own.
+ */
+static void geni_i2c_recover(struct geni_i2c_dev *gi2c)
+{
+	struct i2c_bus_recovery_info *bri = &gi2c->rinfo;
+	int scl = -1, sda = -1;
+	int ret;
+
+	/* With the pins taken from the serial engine, who holds the bus? */
+	if (bri->pinctrl && !pinctrl_select_state(bri->pinctrl, bri->pins_gpio)) {
+		udelay(5);
+		scl = gpiod_get_value_cansleep(bri->scl_gpiod);
+		if (bri->sda_gpiod)
+			sda = gpiod_get_value_cansleep(bri->sda_gpiod);
+		pinctrl_select_state(bri->pinctrl, bri->pins_default);
+	}
+
+	ret = i2c_recover_bus(&gi2c->adap);
+	dev_warn(gi2c->se.dev,
+		 "bus recovery: %d (SCL %d, SDA %d with the pins released)\n",
+		 ret, scl, sda);
+}
+
+static int geni_i2c_xfer_msgs(struct geni_i2c_dev *gi2c,
+			      struct i2c_msg msgs[], int num)
+{
+	if (gi2c->gpi_mode)
+		return geni_i2c_gpi_xfer(gi2c, msgs, num);
+
+	return geni_i2c_fifo_xfer(gi2c, msgs, num);
+}
+
 static int geni_i2c_xfer(struct i2c_adapter *adap,
 			 struct i2c_msg msgs[],
 			 int num)
@@ -1105,10 +1145,12 @@ static int geni_i2c_xfer(struct i2c_adapter *adap,
 	if (ret)
 		goto out_pm;
 
-	if (gi2c->gpi_mode)
-		ret = geni_i2c_gpi_xfer(gi2c, msgs, num);
-	else
-		ret = geni_i2c_fifo_xfer(gi2c, msgs, num);
+	ret = geni_i2c_xfer_msgs(gi2c, msgs, num);
+	if (ret == -EAGAIN && adap->bus_recovery_info) {
+		geni_i2c_recover(gi2c);
+		gi2c->err = 0;
+		ret = geni_i2c_xfer_msgs(gi2c, msgs, num);
+	}
 
 out_pm:
 	pm_runtime_put_autosuspend(gi2c->se.dev);
@@ -1328,6 +1370,12 @@ static int geni_i2c_probe(struct platform_device *pdev)
 	ret = geni_i2c_init(gi2c);
 	if (ret < 0)
 		return ret;
+
+	/* Bus recovery needs the pins as GPIOs: see geni_i2c_recover() */
+	if (device_property_present(dev, "scl-gpios")) {
+		gi2c->rinfo.recover_bus = i2c_generic_scl_recovery;
+		gi2c->adap.bus_recovery_info = &gi2c->rinfo;
+	}
 
 	ret = i2c_add_adapter(&gi2c->adap);
 	if (ret) {
