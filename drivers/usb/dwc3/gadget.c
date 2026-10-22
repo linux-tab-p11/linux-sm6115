@@ -14,6 +14,7 @@
 #include <linux/spinlock.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_wakeup.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/list.h>
@@ -2754,6 +2755,25 @@ static void dwc3_gadget_disable_irq(struct dwc3 *dwc);
 static void __dwc3_gadget_stop(struct dwc3 *dwc);
 static int __dwc3_gadget_start(struct dwc3 *dwc);
 
+/**
+ * dwc3_gadget_host_awake - keep the system awake while a host is connected
+ * @dwc: pointer to our context structure
+ * @awake: true when a host resets the bus, false when it goes away
+ *
+ * A system that suspends while connected to a host drops off the bus, and
+ * a host reset means that there is one: a charger never resets the bus.
+ */
+void dwc3_gadget_host_awake(struct dwc3 *dwc, bool awake)
+{
+	if (!dwc->host_ws)
+		return;
+
+	if (awake)
+		__pm_stay_awake(dwc->host_ws);
+	else
+		__pm_relax(dwc->host_ws);
+}
+
 static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
 {
 	unsigned long flags;
@@ -2766,6 +2786,7 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
 	}
 
 	dwc->connected = false;
+	dwc3_gadget_host_awake(dwc, false);
 
 	/*
 	 * Attempt to end pending SETUP status phase, and not wait for the
@@ -4205,6 +4226,7 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 	dwc3_gadget_dctl_write_safe(dwc, reg);
 
 	dwc->connected = false;
+	dwc3_gadget_host_awake(dwc, false);
 
 	dwc3_disconnect_gadget(dwc);
 
@@ -4229,6 +4251,7 @@ static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
 	u32			reg;
 
 	dwc->suspended = false;
+	dwc3_gadget_host_awake(dwc, true);
 
 	/* The controller is recovered. */
 	if (dwc->err_state == DWC3_ERR_NONE)
@@ -4938,6 +4961,7 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 
 
 	usb_initialize_gadget(dwc->dev, dwc->gadget, dwc_gadget_release);
+	dwc->host_ws = wakeup_source_register(dwc->dev, "dwc3-host");
 	dev				= &dwc->gadget->dev;
 	dev->platform_data		= dwc;
 	dwc->gadget->ops		= &dwc3_gadget_ops;
@@ -5001,6 +5025,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 err5:
 	dwc3_gadget_free_endpoints(dwc);
 err4:
+	wakeup_source_unregister(dwc->host_ws);
+	dwc->host_ws = NULL;
 	usb_put_gadget(dwc->gadget);
 	dwc->gadget = NULL;
 err3:
@@ -5028,6 +5054,8 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 
 	cancel_work_sync(&dwc->err_recovery_work);
 	mutex_destroy(&dwc->connect_mutex);
+	wakeup_source_unregister(dwc->host_ws);
+	dwc->host_ws = NULL;
 	dwc3_enable_susphy(dwc, true);
 	usb_del_gadget(dwc->gadget);
 	dwc3_gadget_free_endpoints(dwc);
