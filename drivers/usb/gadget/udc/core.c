@@ -1235,8 +1235,17 @@ static inline int usb_gadget_udc_start_locked(struct usb_udc *udc)
 	}
 
 	ret = udc->gadget->ops->udc_start(udc->gadget, udc->driver);
-	if (!ret)
+	if (!ret) {
 		udc->started = true;
+		/*
+		 * Nothing pulled up before the start: a connected state saved
+		 * while not started (VBUS seen before binding) only records
+		 * a wish, and the connect that follows the start must not
+		 * take it for a pullup already on.
+		 */
+		if (!udc->gadget->deactivated)
+			udc->gadget->connected = false;
+	}
 
 	return ret;
 }
