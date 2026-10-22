@@ -80,6 +80,7 @@ struct dwc3_qcom {
 
 	enum usb_dr_mode	mode;
 	bool			is_suspended;
+	bool			rpm_suspended_in_sleep;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
 	struct icc_path		*icc_path_apps;
@@ -369,6 +370,8 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 	return 0;
 }
 
+static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
+
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
 	int ret;
@@ -394,6 +397,17 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 				  pwr_evnt_irq_stat_reg[i],
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
+
+	/*
+	 * QSCRATCH loses the VBUS override with the GDSC, and the gadget
+	 * restarts (endpoint 0 first) before the run/stop notifier sets it
+	 */
+	if (qcom->current_role == USB_ROLE_DEVICE)
+		dwc3_qcom_vbus_override_enable(qcom, true);
+
+	/* So is the choice of the UTMI clock in place of the pipe clock */
+	if (device_property_read_bool(qcom->dev, "qcom,select-utmi-as-pipe-clk"))
+		dwc3_qcom_select_utmi_clk(qcom);
 
 	qcom->is_suspended = false;
 
@@ -752,6 +766,16 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
 
+	/*
+	 * Already off: leave it as it is. The PM core can not skip us
+	 * (the gadget child is never runtime suspended), and resuming here
+	 * after an aborted suspend would enable the clocks with the GDSC off.
+	 */
+	if (pm_runtime_suspended(dev)) {
+		qcom->rpm_suspended_in_sleep = true;
+		return 0;
+	}
+
 	ret = dwc3_pm_suspend(&qcom->dwc);
 	if (ret)
 		return ret;
@@ -771,6 +795,12 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
+
+	/* Stays runtime suspended until something needs it */
+	if (qcom->rpm_suspended_in_sleep) {
+		qcom->rpm_suspended_in_sleep = false;
+		return 0;
+	}
 
 	ret = dwc3_qcom_resume(qcom, wakeup);
 	if (ret)
