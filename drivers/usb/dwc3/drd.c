@@ -468,6 +468,10 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
 		break;
 	}
 
+	/* Detach: a host that went away may not have signalled it */
+	if (role != USB_ROLE_DEVICE)
+		dwc3_gadget_host_awake(dwc, false);
+
 	dwc3_pre_set_role(dwc, role);
 	dwc3_set_mode(dwc, mode);
 	return 0;
