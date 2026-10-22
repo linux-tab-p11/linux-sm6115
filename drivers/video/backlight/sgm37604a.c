@@ -72,21 +72,36 @@ static int sgm37604a_update_status(struct backlight_device *bl)
 	unsigned int brightness = backlight_get_brightness(bl);
 	int ret;
 
+	/*
+	 * With HWEN low the device is off and does not answer: there is
+	 * nothing to do to keep it dark
+	 */
+	if (!brightness && !sgm->powered && sgm->enable_gpio)
+		return 0;
+
 	if (brightness && !sgm->powered) {
 		ret = sgm37604a_power_on(sgm);
-		if (ret)
+		if (ret) {
+			dev_err(&bl->dev, "failed to power on: %d\n", ret);
 			return ret;
+		}
 		sgm->powered = true;
 	}
 
 	/* The LED current only changes when the MSBs are written */
 	ret = regmap_write(sgm->regmap, SGM37604A_BRT_LSB, brightness & 0xf);
-	if (ret)
+	if (ret) {
+		dev_err(&bl->dev, "failed to set brightness %u: %d\n",
+			brightness, ret);
 		return ret;
+	}
 
 	ret = regmap_write(sgm->regmap, SGM37604A_BRT_MSB, brightness >> 4);
-	if (ret)
+	if (ret) {
+		dev_err(&bl->dev, "failed to set brightness %u: %d\n",
+			brightness, ret);
 		return ret;
+	}
 
 	if (!brightness && sgm->powered && sgm->enable_gpio) {
 		gpiod_set_value_cansleep(sgm->enable_gpio, 0);
