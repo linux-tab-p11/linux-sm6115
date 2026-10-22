@@ -2880,10 +2880,22 @@ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 
 	/* Serialize against dwc3_err_recovery_work() */
 	mutex_lock(&dwc->connect_mutex);
-	if (!is_on)
+	if (!is_on) {
 		ret = dwc3_gadget_soft_disconnect(dwc);
-	else
+		/*
+		 * With VBUS gone the PHY may give no clock and the controller
+		 * never reports the halt; run/stop is cleared and the gadget
+		 * stopped all the same, and the next connect resets the core.
+		 * Failing here would leave the UDC core believing the gadget
+		 * connected, and it would then skip the next connect.
+		 */
+		if (ret == -ETIMEDOUT && !dwc->pullups_connected) {
+			dev_warn(dwc->dev, "no halt on disconnect, taking it as done\n");
+			ret = 0;
+		}
+	} else {
 		ret = dwc3_gadget_soft_connect(dwc);
+	}
 	mutex_unlock(&dwc->connect_mutex);
 
 	pm_runtime_put(dwc->dev);
