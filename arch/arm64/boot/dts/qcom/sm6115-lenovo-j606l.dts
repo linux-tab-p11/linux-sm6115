@@ -984,6 +984,10 @@
 
 &i2c1 {
 	clock-frequency = <400000>;
+	pinctrl-names = "default", "gpio";
+	pinctrl-1 = <&qup_i2c1_gpio>;
+	scl-gpios = <&tlmm 5 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	sda-gpios = <&tlmm 4 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	status = "okay";
 
 	backlight: backlight@36 {
@@ -1078,6 +1082,14 @@
 &tlmm {
 	/* gpio14-17 are the DBMD8 SPI bus here, not reserved as on the J606F */
 	/delete-property/ gpio-reserved-ranges;
+
+	/* i2c1 bus recovery: the same pins as GPIOs */
+	qup_i2c1_gpio: qup-i2c1-gpio-state {
+		pins = "gpio4", "gpio5";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
 
 	hall_int_n: hall-int-n-state {
 		pins = "gpio36";
