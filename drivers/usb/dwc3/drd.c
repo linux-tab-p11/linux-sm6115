@@ -474,6 +474,16 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
 
 	dwc3_pre_set_role(dwc, role);
 	dwc3_set_mode(dwc, mode);
+
+	/*
+	 * Without VBUS the controller can not run: keep the gadget off the
+	 * bus until a host is attached, or it fails to start on every runtime
+	 * resume and to stop on system suspend. After the glue has updated
+	 * its VBUS signal, which the controller needs to start.
+	 */
+	if (dwc->gadget)
+		usb_udc_vbus_handler(dwc->gadget, role == USB_ROLE_DEVICE);
+
 	return 0;
 }
 
