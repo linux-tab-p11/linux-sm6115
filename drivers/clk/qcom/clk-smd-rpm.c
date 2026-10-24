@@ -165,6 +165,8 @@ struct clk_smd_rpm {
 	const int rpm_clk_id;
 	const bool active_only;
 	bool enabled;
+	/* Still holding the vote cast by clk_smd_rpm_handoff() */
+	bool handoff;
 	bool branch;
 	struct clk_smd_rpm *peer;
 	struct clk_hw hw;
@@ -294,8 +296,10 @@ static int clk_smd_rpm_prepare(struct clk_hw *hw)
 		ret = clk_smd_rpm_set_rate_active(r, peer_rate);
 
 out:
-	if (!ret)
+	if (!ret) {
 		r->enabled = true;
+		r->handoff = false;
+	}
 
 	mutex_unlock(&rpm_smd_clk_lock);
 
@@ -331,6 +335,47 @@ static void clk_smd_rpm_unprepare(struct clk_hw *hw)
 		return;
 
 	r->enabled = false;
+}
+
+/*
+ * The handoff votes every clock at its maximum, in the active and sleep sets
+ * both. For a clock no driver takes, nothing else would ever lower it again:
+ * report it prepared until then, so that clk_disable_unused() drops it, as it
+ * does with any other unused clock, keeping the peer's votes if it is in use.
+ */
+static int clk_smd_rpm_is_prepared(struct clk_hw *hw)
+{
+	struct clk_smd_rpm *r = to_clk_smd_rpm(hw);
+
+	return r->enabled || r->handoff;
+}
+
+static void clk_smd_rpm_unprepare_unused(struct clk_hw *hw)
+{
+	struct clk_smd_rpm *r = to_clk_smd_rpm(hw);
+	struct clk_smd_rpm *peer = r->peer;
+	unsigned long peer_rate = 0, peer_sleep_rate = 0;
+	int ret;
+
+	guard(mutex)(&rpm_smd_clk_lock);
+
+	if (!r->handoff || r->enabled)
+		return;
+
+	if (peer->enabled)
+		to_active_sleep(peer, peer->rate, &peer_rate,
+				&peer_sleep_rate);
+
+	ret = clk_smd_rpm_set_rate_active(r, r->branch ? !!peer_rate : peer_rate);
+	if (ret)
+		return;
+
+	ret = clk_smd_rpm_set_rate_sleep(r, r->branch ? !!peer_sleep_rate :
+						       peer_sleep_rate);
+	if (ret)
+		return;
+
+	r->handoff = false;
 }
 
 static int clk_smd_rpm_set_rate(struct clk_hw *hw, unsigned long rate,
@@ -415,6 +460,8 @@ static int clk_smd_rpm_enable_scaling(void)
 static const struct clk_ops clk_smd_rpm_ops = {
 	.prepare	= clk_smd_rpm_prepare,
 	.unprepare	= clk_smd_rpm_unprepare,
+	.is_prepared	= clk_smd_rpm_is_prepared,
+	.unprepare_unused = clk_smd_rpm_unprepare_unused,
 	.set_rate	= clk_smd_rpm_set_rate,
 	.determine_rate = clk_determine_rate_noop,
 	.recalc_rate	= clk_smd_rpm_recalc_rate,
@@ -423,6 +470,8 @@ static const struct clk_ops clk_smd_rpm_ops = {
 static const struct clk_ops clk_smd_rpm_branch_ops = {
 	.prepare	= clk_smd_rpm_prepare,
 	.unprepare	= clk_smd_rpm_unprepare,
+	.is_prepared	= clk_smd_rpm_is_prepared,
+	.unprepare_unused = clk_smd_rpm_unprepare_unused,
 	.recalc_rate	= clk_smd_rpm_recalc_rate,
 };
 
@@ -1365,6 +1414,7 @@ static int rpm_smd_clk_probe(struct platform_device *pdev)
 		ret = clk_smd_rpm_handoff(rpm_smd_clks[i]);
 		if (ret)
 			goto err;
+		rpm_smd_clks[i]->handoff = true;
 	}
 
 	for (i = 0; i < desc->num_icc_clks; i++) {
