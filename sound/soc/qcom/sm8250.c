@@ -22,6 +22,9 @@
 
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
+	/* LPASS clock each CPU DAI has turned on, and its direction */
+	int dai_clk_id[AFE_PORT_MAX];
+	int dai_clk_dir[AFE_PORT_MAX];
 	struct snd_soc_card *card;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
@@ -61,6 +64,45 @@ static bool sm8250_is_tdm(struct snd_soc_dai *cpu_dai)
 {
 	return cpu_dai->id >= PRIMARY_TDM_RX_0 &&
 	       cpu_dai->id <= QUINARY_TDM_TX_7;
+}
+
+/*
+ * Turn on an LPASS clock of a CPU DAI, and remember it: the DSP keeps any
+ * clock it was asked for running, and with it stays awake, until it is
+ * turned off again in sm8250_snd_shutdown().
+ */
+static int sm8250_set_dai_clk(struct snd_soc_dai *cpu_dai, int clk_id,
+			      unsigned int freq, int dir)
+{
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(cpu_dai->component->card);
+	int ret;
+
+	ret = snd_soc_dai_set_sysclk(cpu_dai, clk_id, freq, dir);
+	if (!ret) {
+		data->dai_clk_id[cpu_dai->id] = clk_id;
+		data->dai_clk_dir[cpu_dai->id] = dir;
+	}
+
+	return ret;
+}
+
+/* Turn the clock of a CPU DAI off, unless another DAI still uses it */
+static void sm8250_put_dai_clk(struct snd_soc_dai *cpu_dai)
+{
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(cpu_dai->component->card);
+	int clk_id = data->dai_clk_id[cpu_dai->id];
+	int i;
+
+	if (!clk_id)
+		return;
+
+	data->dai_clk_id[cpu_dai->id] = 0;
+	for (i = 0; i < AFE_PORT_MAX; i++)
+		if (data->dai_clk_id[i] == clk_id)
+			return;
+
+	snd_soc_dai_set_sysclk(cpu_dai, clk_id, 0,
+			       data->dai_clk_dir[cpu_dai->id]);
 }
 
 /*
@@ -166,10 +208,10 @@ static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
 	clk_id = Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT +
 		 2 * ((cpu_dai->id - PRIMARY_TDM_RX_0) / 16);
 
-	return snd_soc_dai_set_sysclk(cpu_dai, clk_id,
-				      params_rate(params) * cpu_cfg.slots *
-				      cpu_cfg.slot_width,
-				      SNDRV_PCM_STREAM_PLAYBACK);
+	return sm8250_set_dai_clk(cpu_dai, clk_id,
+				  params_rate(params) * cpu_cfg.slots *
+				  cpu_cfg.slot_width,
+				  SNDRV_PCM_STREAM_PLAYBACK);
 }
 
 static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
@@ -187,12 +229,12 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 		 * The codec drives the bit clock and frame sync, LPASS still
 		 * needs its external bit clock enabled at the stream rate
 		 */
-		return snd_soc_dai_set_sysclk(cpu_dai,
-					      Q6AFE_LPASS_CLK_ID_SEC_MI2S_EBIT,
-					      params_rate(params) *
-					      params_channels(params) *
-					      params_physical_width(params),
-					      SNDRV_PCM_STREAM_CAPTURE);
+		return sm8250_set_dai_clk(cpu_dai,
+					  Q6AFE_LPASS_CLK_ID_SEC_MI2S_EBIT,
+					  params_rate(params) *
+					  params_channels(params) *
+					  params_physical_width(params),
+					  SNDRV_PCM_STREAM_CAPTURE);
 	default:
 		return 0;
 	}
@@ -209,7 +251,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	switch (cpu_dai->id) {
 	case PRIMARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
+		sm8250_set_dai_clk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
@@ -217,7 +259,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case SECONDARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
+		sm8250_set_dai_clk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_SEC_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
@@ -225,7 +267,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case TERTIARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
+		sm8250_set_dai_clk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
@@ -233,7 +275,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case QUINARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
+		sm8250_set_dai_clk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
@@ -241,7 +283,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case LPI_MI2S_RX_0:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
+		sm8250_set_dai_clk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_INT0_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
@@ -257,7 +299,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case LPI_MI2S_TX_3:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
+		sm8250_set_dai_clk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_INT3_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_CAPTURE);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
@@ -268,6 +310,14 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	}
 
 	return qcom_snd_sdw_startup(substream);
+}
+
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+
+	sm8250_put_dai_clk(snd_soc_rtd_to_cpu(rtd, 0));
+	qcom_snd_sdw_shutdown(substream);
 }
 
 static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
@@ -291,7 +341,7 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
 	.hw_params = sm8250_snd_hw_params,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };
