@@ -228,6 +228,8 @@ struct venus_core {
 	} fw;
 	struct mutex lock;
 	struct list_head instances;
+	/* Encoder sessions streaming, which keep AR50_LITE from power collapse */
+	atomic_t enc_streaming;
 	atomic_t insts_count;
 	unsigned int state;
 	struct completion done;
@@ -500,6 +502,8 @@ struct venus_inst {
 	/* Last timestamp handed to the encoder firmware, if enc_ts_valid */
 	u64 enc_last_ts_us;
 	bool enc_ts_valid;
+	/* Counted in core->enc_streaming */
+	bool enc_streaming;
 	unsigned long payloads[VIDEO_MAX_FRAME];
 	u64 fps;
 	struct v4l2_fract timeperframe;

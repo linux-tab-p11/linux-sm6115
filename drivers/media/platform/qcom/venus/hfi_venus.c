@@ -1596,6 +1596,14 @@ static int venus_suspend_3xx(struct venus_core *core)
 	if (!hdev->power_enabled || hdev->suspended)
 		return 0;
 
+	/*
+	 * A power collapse of AR50_LITE with an encoder session open resets
+	 * the whole SoC a few seconds later on the Lenovo Tab P11 (6.0.42
+	 * firmware): keep the core powered while an encoder is streaming.
+	 */
+	if (IS_AR50_LITE(core) && atomic_read(&core->enc_streaming))
+		return -EBUSY;
+
 	mutex_lock(&hdev->lock);
 	ret = venus_is_valid_state(hdev);
 	mutex_unlock(&hdev->lock);

@@ -1317,6 +1317,10 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 		goto error;
 
 	inst->enc_state = VENUS_ENC_STATE_ENCODING;
+	if (!inst->enc_streaming) {
+		atomic_inc(&inst->core->enc_streaming);
+		inst->enc_streaming = true;
+	}
 
 	mutex_unlock(&inst->lock);
 

@@ -1786,6 +1786,11 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 
 		venus_pm_load_scale(inst);
 		INIT_LIST_HEAD(&inst->registeredbufs);
+
+		if (inst->enc_streaming) {
+			atomic_dec(&core->enc_streaming);
+			inst->enc_streaming = false;
+		}
 	}
 
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
