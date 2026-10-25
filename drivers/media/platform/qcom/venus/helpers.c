@@ -645,6 +645,52 @@ put_ts_metadata(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	inst->tss[slot].ts_ns = vb->timestamp;
 }
 
+/*
+ * The timestamps of the encoder input buffers are the application's, and
+ * nothing makes them increase: a repeated or earlier one makes the AR50_LITE
+ * firmware (6.0.42 at least) reset the whole SoC. Hand the firmware strictly
+ * increasing timestamps, and remember the original one to give it back with
+ * the encoded frame.
+ */
+static void enc_put_ts(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf,
+		       u64 *fw_ts_us)
+{
+	unsigned int i;
+
+	if (inst->enc_ts_valid && *fw_ts_us <= inst->enc_last_ts_us) {
+		dev_dbg(inst->core->dev, VDBGL "timestamp %llu us after %llu us\n",
+			*fw_ts_us, inst->enc_last_ts_us);
+		*fw_ts_us = inst->enc_last_ts_us + 1;
+	}
+	inst->enc_last_ts_us = *fw_ts_us;
+	inst->enc_ts_valid = true;
+
+	for (i = 0; i < ARRAY_SIZE(inst->tss); i++) {
+		if (inst->tss[i].used)
+			continue;
+		inst->tss[i].used = true;
+		inst->tss[i].ts_us = *fw_ts_us;
+		inst->tss[i].ts_ns = vbuf->vb2_buf.timestamp;
+		return;
+	}
+}
+
+/* The original timestamp of the frame the encoder firmware gave timestamp_us */
+u64 venus_helper_enc_get_ts(struct venus_inst *inst, u64 timestamp_us)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(inst->tss); i++) {
+		if (!inst->tss[i].used || inst->tss[i].ts_us != timestamp_us)
+			continue;
+		inst->tss[i].used = false;
+		return inst->tss[i].ts_ns;
+	}
+
+	return timestamp_us * NSEC_PER_USEC;
+}
+EXPORT_SYMBOL_GPL(venus_helper_enc_get_ts);
+
 void venus_helper_get_ts_metadata(struct venus_inst *inst, u64 timestamp_us,
 				  struct vb2_v4l2_buffer *vbuf)
 {
@@ -693,6 +739,8 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 
 		if (inst->session_type == VIDC_SESSION_TYPE_DEC)
 			put_ts_metadata(inst, vbuf);
+		else
+			enc_put_ts(inst, vbuf, &fdata.timestamp);
 
 		venus_pm_load_scale(inst);
 	} else if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {

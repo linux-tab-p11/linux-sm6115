@@ -497,6 +497,9 @@ struct venus_inst {
 	unsigned int subscriptions;
 	int buf_count;
 	struct venus_ts_metadata tss[VIDEO_MAX_FRAME];
+	/* Last timestamp handed to the encoder firmware, if enc_ts_valid */
+	u64 enc_last_ts_us;
+	bool enc_ts_valid;
 	unsigned long payloads[VIDEO_MAX_FRAME];
 	u64 fps;
 	struct v4l2_fract timeperframe;
