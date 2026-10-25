@@ -322,6 +322,12 @@ static int venc_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		pixmp->ycbcr_enc = inst->ycbcr_enc;
 		pixmp->quantization = inst->quantization;
 		pixmp->xfer_func = inst->xfer_func;
+		/*
+		 * Report the buffer size the client asked for with S_FMT:
+		 * queue_setup() requires it, so a client allocating its
+		 * buffers by G_FMT would otherwise import too small ones.
+		 */
+		pixmp->plane_fmt[0].sizeimage = inst->output_buf_size;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		pixmp->width = inst->out_width;
 		pixmp->height = inst->out_height;
