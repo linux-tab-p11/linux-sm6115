@@ -15,6 +15,8 @@
 #include <linux/ctype.h>
 #include <linux/pm_qos.h>
 #include <linux/nvmem-consumer.h>
+#include <linux/etherdevice.h>
+#include <linux/hex.h>
 #include <asm/byteorder.h>
 
 #include "core.h"
@@ -53,6 +55,13 @@ module_param(fw_diag_log, bool, 0644);
 module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
 module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
 
+/* MAC address for devices whose firmware node has none, set by userspace from
+ * where the vendor keeps it before the firmware comes up (on WCN3990, before
+ * the modem starts)
+ */
+static char *ath10k_mac_address;
+module_param_named(mac_address, ath10k_mac_address, charp, 0644);
+
 MODULE_PARM_DESC(debug_mask, "Debugging mask");
 MODULE_PARM_DESC(uart_print, "Uart target debugging");
 MODULE_PARM_DESC(skip_otp, "Skip otp failure for calibration in testmode");
@@ -60,6 +69,7 @@ MODULE_PARM_DESC(cryptmode, "Crypto mode: 0-hardware, 1-software");
 MODULE_PARM_DESC(frame_mode,
 		 "Datapath frame mode (0: raw, 1: native wifi (default), 2: ethernet)");
 MODULE_PARM_DESC(coredump_mask, "Bitfield of what to include in firmware crash file");
+MODULE_PARM_DESC(mac_address, "MAC address to use when the firmware node has none");
 MODULE_PARM_DESC(fw_diag_log, "Diag based fw log debugging");
 
 static const struct ath10k_hw_params ath10k_hw_params_list[] = {
@@ -3449,7 +3459,14 @@ static int ath10k_core_probe_fw(struct ath10k *ar)
 		ath10k_debug_print_board_info(ar);
 	}
 
-	device_get_mac_address(ar->dev, ar->mac_addr);
+	if (device_get_mac_address(ar->dev, ar->mac_addr) &&
+	    ath10k_mac_address && *ath10k_mac_address) {
+		if (mac_pton(ath10k_mac_address, ar->mac_addr))
+			ath10k_dbg(ar, ATH10K_DBG_BOOT, "MAC address %pM from module parameter\n",
+				   ar->mac_addr);
+		else
+			eth_zero_addr(ar->mac_addr);
+	}
 
 	ret = ath10k_core_init_firmware_features(ar);
 	if (ret) {
