@@ -861,6 +861,37 @@ void pm_print_active_wakeup_sources(void)
 EXPORT_SYMBOL_GPL(pm_print_active_wakeup_sources);
 
 /**
+ * pm_get_active_wakeup_source - Name the wakeup source holding the system up.
+ * @buf: Where to store the name.
+ * @len: Size of @buf.
+ *
+ * Store in @buf the name of an active wakeup source or, if none is active, of
+ * the one active most recently, as pm_print_active_wakeup_sources() prints it.
+ *
+ * Return: 0 on success, -ENOENT if there is no wakeup source.
+ */
+int pm_get_active_wakeup_source(char *buf, size_t len)
+{
+	struct wakeup_source *ws, *found = NULL;
+	int srcuidx;
+
+	srcuidx = srcu_read_lock(&wakeup_srcu);
+	list_for_each_entry_rcu_locked(ws, &wakeup_sources, entry) {
+		if (ws->active) {
+			found = ws;
+			break;
+		}
+		if (!found || ktime_after(ws->last_time, found->last_time))
+			found = ws;
+	}
+	if (found)
+		strscpy(buf, found->name, len);
+	srcu_read_unlock(&wakeup_srcu, srcuidx);
+
+	return found ? 0 : -ENOENT;
+}
+
+/**
  * pm_wakeup_pending - Check if power transition in progress should be aborted.
  *
  * Compare the current number of registered wakeup events with its preserved

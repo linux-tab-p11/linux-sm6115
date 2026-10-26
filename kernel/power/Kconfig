@@ -254,6 +254,18 @@ config PM_TEST_SUSPEND
 	You probably want to have your system's RTC driver statically
 	linked, ensuring that it's available when this test runs.
 
+config PM_WAKEUP_REASONS
+	bool "Last wakeup reason and sleep time in /sys/kernel/wakeup_reasons"
+	depends on SUSPEND
+	help
+	  Report why the system last woke up (the wakeup IRQ, or the wakeup
+	  source that aborted the suspend) and how long it slept, in
+	  /sys/kernel/wakeup_reasons/last_resume_reason and last_suspend_time,
+	  in the format of the Android Common Kernel. Android's suspend
+	  service reads them for its wakeup statistics.
+
+	  If unsure, say N.
+
 config PM_SLEEP_DEBUG
 	def_bool y
 	depends on PM_DEBUG && PM_SLEEP
