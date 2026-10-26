@@ -443,6 +443,8 @@ struct smb_match_data;
  *			stop charging
  * @thermal_levels:	Number of entries in @thermal_fcc_ua
  * @thermal_state:	Current cooling state, 0 for no limit
+ * @charge_inhibit:	Charging stopped from userspace (charge_behaviour), the
+ *			input still powers the device
  * @cable_irq:		USB plugin IRQ
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
@@ -499,6 +501,7 @@ struct smb_chip {
 	u32 *thermal_fcc_ua;
 	unsigned int thermal_levels;
 	unsigned long thermal_state;
+	bool charge_inhibit;
 	int cable_irq;
 	bool wakeup_enabled;
 
@@ -535,6 +538,7 @@ static enum power_supply_property smb_properties[] = {
 	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 };
 
 static int smb_get_prop_usb_online(struct smb_chip *chip, int *val)
@@ -967,10 +971,55 @@ static int smb_get_property(struct power_supply *psy,
 		return smb_get_prop_health(chip, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		return smb_apsd_get_charger_type(chip, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		val->intval = READ_ONCE(chip->charge_inhibit) ?
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		return 0;
 	default:
 		dev_err(chip->dev, "invalid property: %d\n", psp);
 		return -EINVAL;
 	}
+}
+
+static int smb_apply_temp_zone(struct smb_chip *chip, enum smb_temp_zone zone);
+
+/*
+ * Stop or resume charging, keeping the input on: the device runs from the
+ * charger and the battery stays where it is. Applied with the temperature and
+ * cooling limits, which can also stop charging.
+ */
+static int smb_set_charge_behaviour(struct smb_chip *chip, int behaviour)
+{
+	bool inhibit, prev;
+	int rc = 0;
+
+	switch (behaviour) {
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
+		inhibit = false;
+		break;
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
+		inhibit = true;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	mutex_lock(&chip->limits_lock);
+	prev = chip->charge_inhibit;
+	if (inhibit != prev) {
+		WRITE_ONCE(chip->charge_inhibit, inhibit);
+		rc = smb_apply_temp_zone(chip, chip->temp_zone);
+		if (rc < 0)
+			WRITE_ONCE(chip->charge_inhibit, prev);
+	}
+	mutex_unlock(&chip->limits_lock);
+
+	if (rc < 0)
+		return rc;
+	if (inhibit != prev)
+		power_supply_changed(chip->chg_psy);
+	return 0;
 }
 
 static int smb_set_property(struct power_supply *psy,
@@ -985,6 +1034,8 @@ static int smb_set_property(struct power_supply *psy,
 					  USBIN_SUSPEND_BIT, !val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		return smb_set_current_limit(chip, val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		return smb_set_charge_behaviour(chip, val->intval);
 	default:
 		dev_err(chip->dev, "No setter for property: %d\n", psp);
 		return -EINVAL;
@@ -997,6 +1048,7 @@ static int smb_property_is_writable(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return 1;
 	default:
 		return 0;
@@ -1170,7 +1222,8 @@ static int smb_apply_temp_zone(struct smb_chip *chip, enum smb_temp_zone zone)
 	int fcc_ua = chip->fcc_ua, fv_uv = chip->fv_uv;
 	bool cool = zone == SMB_TEMP_COOL || zone == SMB_TEMP_UNKNOWN;
 	bool warm = zone == SMB_TEMP_WARM || zone == SMB_TEMP_UNKNOWN;
-	bool enable = zone != SMB_TEMP_COLD && zone != SMB_TEMP_HOT;
+	bool enable = zone != SMB_TEMP_COLD && zone != SMB_TEMP_HOT &&
+		      !chip->charge_inhibit;
 	int rc;
 
 	if (cool && chip->alert_low_fcc_ua > 0)
@@ -1537,6 +1590,8 @@ static const struct power_supply_desc smb_psy_desc = {
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.properties = smb_properties,
 	.num_properties = ARRAY_SIZE(smb_properties),
 	.get_property = smb_get_property,
