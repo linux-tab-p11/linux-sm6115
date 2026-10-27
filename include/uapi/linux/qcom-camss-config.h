@@ -30,6 +30,8 @@
  * @CAMSS_PARAMS_BPCABF: bad pixel correction and adaptive Bayer filter
  *	(CLC_BPCABF), &struct camss_params_bpcabf
  * @CAMSS_PARAMS_WNR: wavelet noise reduction (CLC_WNR), &struct camss_params_wnr
+ * @CAMSS_PARAMS_ASF: adaptive spatial filter, the sharpening (CLC_ASF),
+ *	&struct camss_params_asf
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN = 1,
@@ -39,6 +41,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_LSC = 5,
 	CAMSS_PARAMS_BPCABF = 6,
 	CAMSS_PARAMS_WNR = 7,
+	CAMSS_PARAMS_ASF = 8,
 };
 
 /* Number of entries in each gamma channel LUT. */
@@ -421,6 +424,74 @@ struct camss_params_wnr {
 	__u32 chroma_noise_inv[2][CAMSS_WNR_CHROMA_LAYERS];
 } __attribute__((aligned(8)));
 
+/* Lookup tables of the adaptive spatial filter */
+#define CAMSS_ASF_LUTS			8
+#define CAMSS_ASF_LUT_SIZE		256
+#define CAMSS_ASF_KERNEL_SIZE		10
+#define CAMSS_ASF_RADIAL_ANCHORS	4
+
+/**
+ * struct camss_params_asf - adaptive spatial filter
+ *
+ * Implements the CLC_ASF module of the OPE, the sharpening of the luma: the
+ * difference between a sharpening and a low pass kernel, scaled by gains
+ * that depend on the local activity through lookup tables, clamped, and
+ * optionally modulated by the distance from the centre of the image. The
+ * fields hold the values of the hardware registers, except for the radial
+ * modulation, from which the driver computes the per stripe geometry.
+ *
+ * @enable:               enable the module
+ * @mode:                 bits 2 to 6 of the module configuration, at their
+ *                        positions (bit 2 enables a special effect)
+ * @strength:             special effect strength (5u)
+ * @luma_target:          gamma corrected luma target (8u)
+ * @gain_cap:             cap of the sharpening gain (8u, Q5)
+ * @median_blend_upper:   upper offset of the median blend (4u)
+ * @median_blend_lower:   lower offset of the median blend (4u)
+ * @activity_clamp_threshold: threshold of the activity clamp (8u)
+ * @clamp_upper:          upper clamp of the sharpening (9s)
+ * @clamp_lower:          lower clamp of the sharpening (9s)
+ * @nz_flags:             per tap flags of the kernels (2u)
+ * @sharpen_coeff:        sharpening kernel (10s, 11s and 12s for the last two)
+ * @lpf_coeff:            low pass kernel (same format)
+ * @contrast_coeff:       coefficients of the contrast min-max (8u)
+ * @radial_anchor:        squared distances of the radial anchors (12u Q12,
+ *                        4096 = far corner)
+ * @activity_cf:          activity scale at the anchors (11u Q8)
+ * @gain_cf:              gain scale at the anchors (11u Q8)
+ * @lut:                  lookup tables, in the order of the hardware
+ *                        packing: soft threshold weight (A), gain weight (B),
+ *                        activity normalisation (C), positive gain (D),
+ *                        negative gain (E), soft threshold (F), and the two
+ *                        contrast gains (G, H)
+ *
+ * @header:               block header; @header.type = CAMSS_PARAMS_ASF
+ * @_pad0, @_pad1:        padding, must be zero
+ */
+struct camss_params_asf {
+	struct v4l2_isp_block_header header;
+	__u8 enable;
+	__u8 mode;
+	__u8 strength;
+	__u8 luma_target;
+	__u8 gain_cap;
+	__u8 median_blend_upper;
+	__u8 median_blend_lower;
+	__u8 activity_clamp_threshold;
+	__s16 clamp_upper;
+	__s16 clamp_lower;
+	__u8 nz_flags[8];
+	__s16 sharpen_coeff[CAMSS_ASF_KERNEL_SIZE];
+	__s16 lpf_coeff[CAMSS_ASF_KERNEL_SIZE];
+	__u8 contrast_coeff[5];
+	__u8 _pad0;
+	__u16 radial_anchor[CAMSS_ASF_RADIAL_ANCHORS];
+	__u16 activity_cf[CAMSS_ASF_RADIAL_ANCHORS];
+	__u16 gain_cf[CAMSS_ASF_RADIAL_ANCHORS];
+	__u16 _pad1[3];
+	__u8 lut[CAMSS_ASF_LUTS][CAMSS_ASF_LUT_SIZE];
+} __attribute__((aligned(8)));
+
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
 	sizeof(struct camss_params_lsc)
 
@@ -430,6 +501,7 @@ struct camss_params_wnr {
 	 sizeof(struct camss_params_color_correct)	+\
 	 sizeof(struct camss_params_gamma)	+\
 	 sizeof(struct camss_params_bpcabf)	+\
-	 sizeof(struct camss_params_wnr))
+	 sizeof(struct camss_params_wnr)	+\
+	 sizeof(struct camss_params_asf))
 
 #endif /* _UAPI_LINUX_QCOM_CAMSS_CONFIG_H */
