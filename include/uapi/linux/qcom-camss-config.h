@@ -27,6 +27,8 @@
  *	&struct camss_params_gamma
  * @CAMSS_PARAMS_LSC: lens shading correction of the TFE (CLC_LENS_ROLL_OFF),
  *	&struct camss_params_lsc
+ * @CAMSS_PARAMS_BPCABF: bad pixel correction and adaptive Bayer filter
+ *	(CLC_BPCABF), &struct camss_params_bpcabf
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN = 1,
@@ -34,6 +36,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_COLOR_CORRECT = 3,
 	CAMSS_PARAMS_GAMMA = 4,
 	CAMSS_PARAMS_LSC = 5,
+	CAMSS_PARAMS_BPCABF = 6,
 };
 
 /* Number of entries in each gamma channel LUT. */
@@ -241,6 +244,111 @@ struct camss_params_lsc {
 	__u16 gain[4][CAMSS_LSC_MESH_SIZE];
 } __attribute__((aligned(8)));
 
+/* Entries of the noise curve of the adaptive Bayer filter */
+#define CAMSS_ABF_NOISE_LUT_SIZE	65
+
+/**
+ * struct camss_params_bpcabf - bad pixel correction and adaptive Bayer filter
+ *
+ * Implements the CLC_BPCABF module of the OPE, in the Bayer domain before the
+ * white balance. It corrects defective (hot and cold) pixels against their
+ * neighbours of the same colour (BPC), and filters the noise with weights
+ * from a noise curve indexed by intensity (ABF), optionally modulated by
+ * the distance from the centre of the image (radial noise reduction, RNR).
+ * The fields hold the values of the hardware registers.
+ *
+ * Bad pixel correction:
+ *
+ * @bpc_enable:          enable the bad pixel correction
+ * @single_bpc_enable:   correct a single bad pixel per neighbourhood
+ * @bpc_fmax:            upper outlier factor (6u, Q4: 16 = 1.0)
+ * @bpc_fmin:            lower outlier factor (6u, Q4)
+ * @bpc_max_shift:       shift of the upper threshold (4u)
+ * @bpc_min_shift:       shift of the lower threshold (4u)
+ * @bpc_offset:          threshold offset (10u)
+ * @bpc_black_level:     black level of the input (10u, 12-bit scale)
+ *
+ * Adaptive Bayer filter:
+ *
+ * @abf_enable:          enable the adaptive Bayer filter
+ * @hot_pixel_correction_disable: don't correct hot pixels in the filter
+ * @cold_pixel_correction_disable: don't correct cold pixels in the filter
+ * @same_channel_recovery: recover details from the same channel only
+ * @cross_process_enable: process across the colour channels
+ * @fmax:                upper outlier factor of the filter (7u)
+ * @fmin:                lower outlier factor of the filter (7u)
+ * @bcc_offset:          offset of the cluster correction (13u)
+ * @bpc_filter_offset:   offset of the pixel correction in the filter (13u)
+ * @correction_thresh:   correction threshold (11u)
+ * @distance_ker_grgb:   distance kernel of the green channels (3u, 2u, 2u)
+ * @distance_ker_rb:     distance kernel of the red and blue channels
+ * @curve_offset:        noise curve offset per channel, R, Gr, Gb, B (7u)
+ * @anchor_lo:           lower intensity anchor (10u)
+ * @anchor_gap:          gap between the intensity anchors (10u)
+ * @rb_lo, @grgb_lo:     filter strength at the lower anchor (9u, Q8)
+ * @rb_slope, @grgb_slope: slope of the strength between the anchors (10s)
+ * @rb_shift, @grgb_shift: shift of the slopes (4u)
+ * @noise_lut:           inverse noise standard deviation per intensity bin,
+ *                       8192 / sigma (9u); the driver programs entry i with
+ *                       its difference to entry i + 1
+ *
+ * Radial noise reduction, against the squared distance from the centre of the
+ * image normalised to 4095 at the far corner:
+ *
+ * @rnr_anchor:          squared distance anchors (12u)
+ * @rnr_noise_base:      noise scale at each anchor (8u, Q8 with 255 = 1.0)
+ * @rnr_noise_slope:     slope after each anchor (8u)
+ * @rnr_noise_shift:     shift of each slope (4u)
+ * @rnr_thresh_base:     threshold scale at each anchor (8u)
+ * @rnr_thresh_slope:    threshold slope after each anchor (8u)
+ * @rnr_thresh_shift:    shift of each threshold slope (4u)
+ *
+ * @header:              block header; @header.type = CAMSS_PARAMS_BPCABF
+ * @_pad0, @_pad1:       padding, must be zero
+ */
+struct camss_params_bpcabf {
+	struct v4l2_isp_block_header header;
+	__u8 bpc_enable;
+	__u8 single_bpc_enable;
+	__u8 abf_enable;
+	__u8 hot_pixel_correction_disable;
+	__u8 cold_pixel_correction_disable;
+	__u8 same_channel_recovery;
+	__u8 cross_process_enable;
+	__u8 bpc_fmax;
+	__u8 bpc_fmin;
+	__u8 bpc_max_shift;
+	__u8 bpc_min_shift;
+	__u8 fmax;
+	__u8 fmin;
+	__u8 distance_ker_grgb[3];
+	__u8 distance_ker_rb[3];
+	__u8 curve_offset[4];
+	__u8 rb_shift;
+	__u8 grgb_shift;
+	__u8 _pad0;
+	__u16 bpc_offset;
+	__u16 bpc_black_level;
+	__u16 bcc_offset;
+	__u16 bpc_filter_offset;
+	__u16 correction_thresh;
+	__u16 anchor_lo;
+	__u16 anchor_gap;
+	__u16 rb_lo;
+	__s16 rb_slope;
+	__u16 grgb_lo;
+	__s16 grgb_slope;
+	__u16 rnr_anchor[4];
+	__u8 rnr_noise_base[4];
+	__u8 rnr_noise_slope[4];
+	__u8 rnr_noise_shift[4];
+	__u8 rnr_thresh_base[4];
+	__u8 rnr_thresh_slope[4];
+	__u8 rnr_thresh_shift[4];
+	__u16 noise_lut[CAMSS_ABF_NOISE_LUT_SIZE];
+	__u16 _pad1[3];
+} __attribute__((aligned(8)));
+
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
 	sizeof(struct camss_params_lsc)
 
@@ -248,6 +356,7 @@ struct camss_params_lsc {
 	(sizeof(struct camss_params_wb_gain)	+\
 	 sizeof(struct camss_params_chroma_enhan)	+\
 	 sizeof(struct camss_params_color_correct)	+\
-	 sizeof(struct camss_params_gamma))
+	 sizeof(struct camss_params_gamma)	+\
+	 sizeof(struct camss_params_bpcabf))
 
 #endif /* _UAPI_LINUX_QCOM_CAMSS_CONFIG_H */
