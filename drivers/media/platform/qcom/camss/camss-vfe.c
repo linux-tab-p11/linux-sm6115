@@ -939,6 +939,30 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 }
 
 /*
+ * vfe_clock_rate_with_margin - Clock rate needed for a pixel rate
+ * @clock: VFE clock
+ * @rate: rate needed by the pixel rate alone
+ *
+ * The safety margin can push the rate needed by a fast sensor above the top
+ * rate of the VFE even if the top rate is enough for the pixel rate itself:
+ * the ov13b10 on the SM6115 needs 448 MHz, 560 MHz with the margin, and the
+ * TFE tops at 460.8 MHz. Settle for the top rate then, with a smaller margin.
+ *
+ * Return the rate to request, with as much of the margin as fits
+ */
+static u64 vfe_clock_rate_with_margin(struct camss_clock *clock, u64 rate)
+{
+	u64 top = clock->nfreqs ? clock->freq[clock->nfreqs - 1] : 0;
+	u64 margin = rate;
+
+	camss_add_clock_margin(&margin);
+	if (margin > top && rate && rate <= top)
+		return top;
+
+	return margin;
+}
+
+/*
  * vfe_set_clock_rates - Calculate and set clock rates on VFE module
  * @vfe: VFE device
  *
@@ -984,10 +1008,10 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 					min_rate = tmp;
 			}
 
-			camss_add_clock_margin(&min_rate);
+			min_rate = vfe_clock_rate_with_margin(clock, min_rate);
 
 			for (j = 0; j < clock->nfreqs; j++)
-				if (min_rate < clock->freq[j])
+				if (min_rate <= clock->freq[j])
 					break;
 
 			if (j == clock->nfreqs) {
@@ -1065,7 +1089,7 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 					min_rate = tmp;
 			}
 
-			camss_add_clock_margin(&min_rate);
+			min_rate = vfe_clock_rate_with_margin(clock, min_rate);
 
 			rate = clk_get_rate(clock->clk);
 			if (rate < min_rate)
