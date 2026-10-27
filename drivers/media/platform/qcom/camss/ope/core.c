@@ -58,6 +58,7 @@
 #include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/units.h>
 
 #include <media/v4l2-device.h>
@@ -296,6 +297,65 @@ struct ope_fmt_state {
 #define OPE_PP_CHROMA_ENHAN_CHROMA_CFG_1			(OPE_PP_CHROMA_ENHAN_BASE + 0x88)
 #define		OPE_PP_CHROMA_ENHAN_CHROMA_CFG_1_KCR GENMASK(31, 21)
 
+#define OPE_PP_BPCABF_BASE			0x400
+#define OPE_PP_BPCABF_DMI_CFG				(OPE_PP_BPCABF_BASE + 0x08)
+#define		OPE_PP_BPCABF_DMI_CFG_AUTO_LOAD_EN	BIT(20)
+#define OPE_PP_BPCABF_DMI_LUT_CFG			(OPE_PP_BPCABF_BASE + 0x0c)
+#define		OPE_PP_BPCABF_DMI_LUT_CFG_SEL_NOISE	1
+#define OPE_PP_BPCABF_DMI_DATA				(OPE_PP_BPCABF_BASE + 0x10)
+#define OPE_PP_BPCABF_DMI_LUT_BANK_CFG			(OPE_PP_BPCABF_BASE + 0x58)
+#define OPE_PP_BPCABF_MODULE_LUT_BANK_CFG		(OPE_PP_BPCABF_BASE + 0x5c)
+#define OPE_PP_BPCABF_MODULE_CFG			(OPE_PP_BPCABF_BASE + 0x60)
+#define		OPE_PP_BPCABF_MODULE_CFG_EN		BIT(0)
+#define		OPE_PP_BPCABF_MODULE_CFG_BPC_EN		BIT(8)
+#define		OPE_PP_BPCABF_MODULE_CFG_ABF_EN		BIT(9)
+#define		OPE_PP_BPCABF_MODULE_CFG_SINGLE_BPC_EN	BIT(10)
+#define OPE_PP_BPCABF_HOT_COLD_CFG			(OPE_PP_BPCABF_BASE + 0x68)
+#define		OPE_PP_BPCABF_HOT_DISABLE		BIT(0)
+#define		OPE_PP_BPCABF_COLD_DISABLE		BIT(1)
+#define		OPE_PP_BPCABF_SAME_CHANNEL_RECOVERY	BIT(2)
+#define OPE_PP_BPCABF_CROSS_CFG				(OPE_PP_BPCABF_BASE + 0x6c)
+#define		OPE_PP_BPCABF_CROSS_PROCESS_EN		BIT(0)
+#define OPE_PP_BPCABF_BCC_OFFSET_CFG			(OPE_PP_BPCABF_BASE + 0x80)
+#define OPE_PP_BPCABF_BPC_OFFSET_CFG			(OPE_PP_BPCABF_BASE + 0x84)
+#define		OPE_PP_BPCABF_OFFSET			GENMASK(31, 19)
+#define OPE_PP_BPCABF_FMAX_FMIN_CFG			(OPE_PP_BPCABF_BASE + 0x88)
+#define		OPE_PP_BPCABF_FMAX			GENMASK(6, 0)
+#define		OPE_PP_BPCABF_FMIN			GENMASK(22, 16)
+#define OPE_PP_BPCABF_CORRECTION_CFG			(OPE_PP_BPCABF_BASE + 0x8c)
+#define		OPE_PP_BPCABF_CORRECTION_THRESH		GENMASK(31, 21)
+#define OPE_PP_BPCABF_BPC_CFG_0				(OPE_PP_BPCABF_BASE + 0xa0)
+#define		OPE_PP_BPCABF_BPC_FMAX			GENMASK(5, 0)
+#define		OPE_PP_BPCABF_BPC_FMIN			GENMASK(13, 8)
+#define		OPE_PP_BPCABF_BPC_MAXSHFT		GENMASK(19, 16)
+#define		OPE_PP_BPCABF_BPC_MINSHFT		GENMASK(27, 24)
+#define OPE_PP_BPCABF_BPC_CFG_1				(OPE_PP_BPCABF_BASE + 0xa4)
+#define		OPE_PP_BPCABF_BPC_BLS			GENMASK(31, 22)
+#define OPE_PP_BPCABF_BPC_CFG_2				(OPE_PP_BPCABF_BASE + 0xa8)
+#define		OPE_PP_BPCABF_BPC_OFFSET		GENMASK(31, 22)
+#define OPE_PP_BPCABF_DISTANCE_CFG			(OPE_PP_BPCABF_BASE + 0xac)
+#define OPE_PP_BPCABF_CURVE_OFFSET_CFG			(OPE_PP_BPCABF_BASE + 0xb0)
+#define OPE_PP_BPCABF_ANCHOR_CFG			(OPE_PP_BPCABF_BASE + 0xb4)
+#define		OPE_PP_BPCABF_ANCHOR_GAP		GENMASK(9, 0)
+#define		OPE_PP_BPCABF_ANCHOR_LO			GENMASK(25, 16)
+#define OPE_PP_BPCABF_RB_CFG				(OPE_PP_BPCABF_BASE + 0xb8)
+#define OPE_PP_BPCABF_GRGB_CFG				(OPE_PP_BPCABF_BASE + 0xbc)
+#define		OPE_PP_BPCABF_SLOPE			GENMASK(9, 0)
+#define		OPE_PP_BPCABF_LO			GENMASK(24, 16)
+#define		OPE_PP_BPCABF_SHIFT			GENMASK(31, 28)
+#define OPE_PP_BPCABF_RNR_ANCHOR_CFG(n)			(OPE_PP_BPCABF_BASE + 0xc8 + 4 * (n))
+#define OPE_PP_BPCABF_RNR_NOISE_BASE_CFG		(OPE_PP_BPCABF_BASE + 0xd0)
+#define OPE_PP_BPCABF_RNR_THRESH_BASE_CFG		(OPE_PP_BPCABF_BASE + 0xd4)
+#define OPE_PP_BPCABF_RNR_NOISE_SLOPE_CFG		(OPE_PP_BPCABF_BASE + 0xd8)
+#define OPE_PP_BPCABF_RNR_THRESH_SLOPE_CFG		(OPE_PP_BPCABF_BASE + 0xdc)
+#define OPE_PP_BPCABF_RNR_SHIFT_CFG			(OPE_PP_BPCABF_BASE + 0xe0)
+#define OPE_PP_BPCABF_RNR_INIT_CFG_0			(OPE_PP_BPCABF_BASE + 0xe4)
+#define		OPE_PP_BPCABF_RNR_BX			GENMASK(13, 0)
+#define		OPE_PP_BPCABF_RNR_BY			GENMASK(29, 16)
+#define OPE_PP_BPCABF_RNR_INIT_CFG_1			(OPE_PP_BPCABF_BASE + 0xe8)
+#define		OPE_PP_BPCABF_RNR_R_SQUARE_INIT		GENMASK(27, 0)
+#define		OPE_PP_BPCABF_RNR_R_SQUARE_SHIFT	GENMASK(31, 28)
+
 /* -------- OPE-specific constants -------- */
 
 #define OPE_STRIPE_MAX_W	336
@@ -474,6 +534,7 @@ struct ope_dsc_config {
 struct ope_stripe {
 	struct {
 		dma_addr_t addr;
+		u32 x;
 		u32 width;
 		u32 height;
 		u32 stride;
@@ -513,6 +574,7 @@ struct ope_config {
 	struct camss_params_chroma_enhan	chroma_enhan;
 	struct camss_params_color_correct	color_correct;
 	struct camss_params_gamma		gamma;
+	struct camss_params_bpcabf		bpcabf;
 	struct ope_params_demo			demo;
 };
 
@@ -575,6 +637,9 @@ struct ope_ctx {
 	struct ope_config	config;
 	u8			current_stripe;
 	struct ope_stripe	stripe[OPE_MAX_STRIPE];
+	/* Size of the processed image, for the radial noise reduction */
+	u32			bpcabf_width;
+	u32			bpcabf_height;
 
 	struct v4l2_isp_buffer *params_buf;
 };
@@ -627,6 +692,9 @@ struct ope_dev {
 	} glut_bank[2];
 	u8			glut_cur_bank;
 	u8			glut_mru_bank;
+
+	/* Bank of the noise LUT of the adaptive Bayer filter in use */
+	u8			bpcabf_bank;
 };
 
 /* -------- Register accessors -------- */
@@ -901,7 +969,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 {
 	const struct ope_fmt_state *fi = &ctx->fmt_in;
 	const struct ope_hw_fmt *src_hw = ope_find_hw_fmt(fi->fmt->fourcc);
-	unsigned int h_scale, v_scale, num_stripes, x_out, x_out_c;
+	unsigned int h_scale, v_scale, num_stripes, x_out, x_out_c, x_in;
 	const struct ope_fmt_state *fo = &ctx->fmt_out;
 	const struct v4l2_rect *compose, *crop;
 	unsigned int c_hsub = fo->fmt->c_hsub;
@@ -937,6 +1005,9 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 	v_scale = ope_calc_v_scale(crop->height, compose->height);
 
 	x_out = x_out_c = 0;
+	x_in = 0;
+	ctx->bpcabf_width = crop->width;
+	ctx->bpcabf_height = crop->height;
 
 	for (unsigned int i = 0; i < num_stripes; i++) {
 		struct ope_stripe *stripe = &ctx->stripe[i];
@@ -944,6 +1015,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 		memset(stripe, 0, sizeof(*stripe));
 
 		stripe->src.addr = src;
+		stripe->src.x = x_in;
 		stripe->src.width = widths[i];
 		stripe->src.height = height;
 		stripe->src.stride = fi->bytesperline;
@@ -952,6 +1024,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 		stripe->src.format = src_hw ? src_hw->unpacker : 0;
 
 		src += stripe->src.width * fi->fmt->depth / 8;
+		x_in += stripe->src.width;
 
 		/* Last-stripe adjustment: compute the minimum input width that
 		 * delivers exactly the remaining output pixels for Y and C.
@@ -1214,8 +1287,160 @@ static void ope_prog_gamma(struct ope_ctx *ctx, bool force)
 	ope_write_pp(ope, OPE_PP_GLUT_MODULE_CFG, OPE_PP_GLUT_MODULE_CFG_EN);
 }
 
+static void ope_bpcabf_load_lut(struct ope_dev *ope, const u16 *lut, u8 bank)
+{
+	ope_write_pp(ope, OPE_PP_BPCABF_DMI_LUT_BANK_CFG, bank);
+	ope_write_pp(ope, OPE_PP_BPCABF_DMI_LUT_CFG, OPE_PP_BPCABF_DMI_LUT_CFG_SEL_NOISE);
+	ope_write_pp(ope, OPE_PP_BPCABF_DMI_CFG, OPE_PP_BPCABF_DMI_CFG_AUTO_LOAD_EN);
+
+	/* Each entry carries its value and the difference to the next one */
+	for (unsigned int i = 0; i < CAMSS_ABF_NOISE_LUT_SIZE - 1; i++) {
+		u32 v = min_t(u32, lut[i], 0x1ff);
+		u32 next = min_t(u32, lut[i + 1], 0x1ff);
+
+		ope_write_pp(ope, OPE_PP_BPCABF_DMI_DATA,
+			     v | min_t(u32, abs((int)next - (int)v), 0x1ff) << 9);
+	}
+
+	ope_write_pp(ope, OPE_PP_BPCABF_DMI_LUT_CFG, 0);
+}
+
+static void ope_prog_bpcabf(struct ope_ctx *ctx, bool force)
+{
+	struct camss_params_bpcabf *p = &ctx->config.bpcabf;
+	bool enable = !(p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE);
+	bool dirty = p->header.flags & CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+	struct ope_dev *ope = ctx->ope;
+	u32 cfg = OPE_PP_BPCABF_MODULE_CFG_EN;
+	u8 bank;
+
+	if (!force && !dirty)
+		return;
+
+	p->header.flags &= ~CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+
+	if (!enable) {
+		ope_write_pp(ope, OPE_PP_BPCABF_MODULE_CFG, 0);
+		return;
+	}
+
+	/*
+	 * The DMI port only takes data with the module enabled: enable it on
+	 * the current bank, load the other one and switch to it.
+	 */
+	if (p->bpc_enable)
+		cfg |= OPE_PP_BPCABF_MODULE_CFG_BPC_EN;
+	if (p->abf_enable)
+		cfg |= OPE_PP_BPCABF_MODULE_CFG_ABF_EN;
+	if (p->single_bpc_enable)
+		cfg |= OPE_PP_BPCABF_MODULE_CFG_SINGLE_BPC_EN;
+	ope_write_pp(ope, OPE_PP_BPCABF_MODULE_CFG, cfg);
+
+	bank = !ope->bpcabf_bank;
+	ope_bpcabf_load_lut(ope, p->noise_lut, bank);
+	ope_write_pp(ope, OPE_PP_BPCABF_MODULE_LUT_BANK_CFG, bank);
+	ope->bpcabf_bank = bank;
+
+	ope_write_pp(ope, OPE_PP_BPCABF_HOT_COLD_CFG,
+		     (p->hot_pixel_correction_disable ? OPE_PP_BPCABF_HOT_DISABLE : 0) |
+		     (p->cold_pixel_correction_disable ? OPE_PP_BPCABF_COLD_DISABLE : 0) |
+		     (p->same_channel_recovery ? OPE_PP_BPCABF_SAME_CHANNEL_RECOVERY : 0));
+	ope_write_pp(ope, OPE_PP_BPCABF_CROSS_CFG,
+		     p->cross_process_enable ? OPE_PP_BPCABF_CROSS_PROCESS_EN : 0);
+	ope_write_pp(ope, OPE_PP_BPCABF_BCC_OFFSET_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_OFFSET, p->bcc_offset));
+	ope_write_pp(ope, OPE_PP_BPCABF_BPC_OFFSET_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_OFFSET, p->bpc_filter_offset));
+	ope_write_pp(ope, OPE_PP_BPCABF_FMAX_FMIN_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_FMAX, p->fmax) |
+		     FIELD_PREP(OPE_PP_BPCABF_FMIN, p->fmin));
+	ope_write_pp(ope, OPE_PP_BPCABF_CORRECTION_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_CORRECTION_THRESH, p->correction_thresh));
+	ope_write_pp(ope, OPE_PP_BPCABF_BPC_CFG_0,
+		     FIELD_PREP(OPE_PP_BPCABF_BPC_FMAX, p->bpc_fmax) |
+		     FIELD_PREP(OPE_PP_BPCABF_BPC_FMIN, p->bpc_fmin) |
+		     FIELD_PREP(OPE_PP_BPCABF_BPC_MAXSHFT, p->bpc_max_shift) |
+		     FIELD_PREP(OPE_PP_BPCABF_BPC_MINSHFT, p->bpc_min_shift));
+	ope_write_pp(ope, OPE_PP_BPCABF_BPC_CFG_1,
+		     FIELD_PREP(OPE_PP_BPCABF_BPC_BLS, p->bpc_black_level));
+	ope_write_pp(ope, OPE_PP_BPCABF_BPC_CFG_2,
+		     FIELD_PREP(OPE_PP_BPCABF_BPC_OFFSET, p->bpc_offset));
+	ope_write_pp(ope, OPE_PP_BPCABF_DISTANCE_CFG,
+		     (p->distance_ker_grgb[0] & 0x7) | (p->distance_ker_grgb[1] & 0x3) << 4 |
+		     (p->distance_ker_grgb[2] & 0x3) << 8 |
+		     (p->distance_ker_rb[0] & 0x7) << 16 | (p->distance_ker_rb[1] & 0x3) << 20 |
+		     (p->distance_ker_rb[2] & 0x3) << 24);
+	ope_write_pp(ope, OPE_PP_BPCABF_CURVE_OFFSET_CFG,
+		     (p->curve_offset[0] & 0x7f) | (p->curve_offset[1] & 0x7f) << 8 |
+		     (p->curve_offset[2] & 0x7f) << 16 | (p->curve_offset[3] & 0x7f) << 24);
+	ope_write_pp(ope, OPE_PP_BPCABF_ANCHOR_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_ANCHOR_GAP, p->anchor_gap) |
+		     FIELD_PREP(OPE_PP_BPCABF_ANCHOR_LO, p->anchor_lo));
+	ope_write_pp(ope, OPE_PP_BPCABF_RB_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_SLOPE, (u16)p->rb_slope) |
+		     FIELD_PREP(OPE_PP_BPCABF_LO, p->rb_lo) |
+		     FIELD_PREP(OPE_PP_BPCABF_SHIFT, p->rb_shift));
+	ope_write_pp(ope, OPE_PP_BPCABF_GRGB_CFG,
+		     FIELD_PREP(OPE_PP_BPCABF_SLOPE, (u16)p->grgb_slope) |
+		     FIELD_PREP(OPE_PP_BPCABF_LO, p->grgb_lo) |
+		     FIELD_PREP(OPE_PP_BPCABF_SHIFT, p->grgb_shift));
+
+	for (unsigned int i = 0; i < 2; i++)
+		ope_write_pp(ope, OPE_PP_BPCABF_RNR_ANCHOR_CFG(i),
+			     (p->rnr_anchor[2 * i] & 0xfff) |
+			     (p->rnr_anchor[2 * i + 1] & 0xfff) << 16);
+
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_NOISE_BASE_CFG,
+		     get_unaligned_le32(p->rnr_noise_base));
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_THRESH_BASE_CFG,
+		     get_unaligned_le32(p->rnr_thresh_base));
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_NOISE_SLOPE_CFG,
+		     get_unaligned_le32(p->rnr_noise_slope));
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_THRESH_SLOPE_CFG,
+		     get_unaligned_le32(p->rnr_thresh_slope));
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_SHIFT_CFG,
+		     (p->rnr_noise_shift[0] & 0xf) | (p->rnr_noise_shift[1] & 0xf) << 4 |
+		     (p->rnr_noise_shift[2] & 0xf) << 8 | (p->rnr_noise_shift[3] & 0xf) << 12 |
+		     (p->rnr_thresh_shift[0] & 0xf) << 16 | (p->rnr_thresh_shift[1] & 0xf) << 20 |
+		     (p->rnr_thresh_shift[2] & 0xf) << 24 | (p->rnr_thresh_shift[3] & 0xf) << 28);
+}
+
+/*
+ * Radial noise reduction: the module tracks the squared distance from the
+ * centre of the image, starting from the top left pixel of each stripe.
+ */
+static void ope_prog_bpcabf_stripe(struct ope_ctx *ctx, const struct ope_stripe *stripe)
+{
+	const struct camss_params_bpcabf *p = &ctx->config.bpcabf;
+	struct ope_dev *ope = ctx->ope;
+	s32 bx, by, cx, cy;
+	u64 r2, r2max;
+	u32 shift;
+
+	if (p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE)
+		return;
+
+	cx = ctx->bpcabf_width / 2;
+	cy = ctx->bpcabf_height / 2;
+	bx = clamp_t(s32, (s32)stripe->src.x - cx, -8192, 8191);
+	by = clamp_t(s32, -cy, -8192, 8191);
+	r2 = (s64)bx * bx + (s64)by * by;
+	r2max = (u64)cx * cx + (u64)cy * cy;
+
+	/* Shift that brings the squared distance to 13 bits at the corners */
+	shift = r2max >= 0x2000 ? min_t(u32, fls64(r2max) - 13, 15) : 0;
+
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_INIT_CFG_0,
+		     FIELD_PREP(OPE_PP_BPCABF_RNR_BX, (u32)bx) |
+		     FIELD_PREP(OPE_PP_BPCABF_RNR_BY, (u32)by));
+	ope_write_pp(ope, OPE_PP_BPCABF_RNR_INIT_CFG_1,
+		     FIELD_PREP(OPE_PP_BPCABF_RNR_R_SQUARE_INIT, min_t(u64, r2, 0x8000000)) |
+		     FIELD_PREP(OPE_PP_BPCABF_RNR_R_SQUARE_SHIFT, shift));
+}
+
 static void ope_glut_cache_invalidate(struct ope_dev *ope)
 {
+	ope->bpcabf_bank = 0;
 	ope->glut_bank[0].valid = false;
 	ope->glut_bank[1].valid = false;
 	ope->glut_cur_bank = 0;
@@ -1330,6 +1555,7 @@ static void ope_prog_stripe(struct ope_ctx *ctx, struct ope_stripe *stripe)
 	}
 
 	ope_prog_crop_rnd_clamp(ope, stripe);
+	ope_prog_bpcabf_stripe(ctx, stripe);
 }
 
 static void ope_params_apply_wb(void *priv, const union camss_isp_params_block *block)
@@ -1370,11 +1596,19 @@ static void ope_params_apply_gamma(void *priv, const union camss_isp_params_bloc
 	camss_isp_params_copy_block(&ctx->config.gamma, block, sizeof(ctx->config.gamma));
 }
 
+static void ope_params_apply_bpcabf(void *priv, const union camss_isp_params_block *block)
+{
+	struct ope_ctx *ctx = priv;
+
+	camss_isp_params_copy_block(&ctx->config.bpcabf, block, sizeof(ctx->config.bpcabf));
+}
+
 static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_WB_GAIN]       = { sizeof(struct camss_params_wb_gain) },
 	[CAMSS_PARAMS_CHROMA_ENHAN]  = { sizeof(struct camss_params_chroma_enhan) },
 	[CAMSS_PARAMS_COLOR_CORRECT] = { sizeof(struct camss_params_color_correct) },
 	[CAMSS_PARAMS_GAMMA]         = { sizeof(struct camss_params_gamma) },
+	[CAMSS_PARAMS_BPCABF]        = { sizeof(struct camss_params_bpcabf) },
 };
 
 static const camss_isp_params_handler_fn ope_params_handlers[] = {
@@ -1382,6 +1616,7 @@ static const camss_isp_params_handler_fn ope_params_handlers[] = {
 	[CAMSS_PARAMS_CHROMA_ENHAN]  = ope_params_apply_chroma_enhan,
 	[CAMSS_PARAMS_COLOR_CORRECT] = ope_params_apply_color_correct,
 	[CAMSS_PARAMS_GAMMA]         = ope_params_apply_gamma,
+	[CAMSS_PARAMS_BPCABF]        = ope_params_apply_bpcabf,
 };
 
 static struct vb2_v4l2_buffer *ope_queue_remove(struct ope_ctx *ctx,
@@ -1487,6 +1722,11 @@ static const struct ope_config ope_default_config = {
 	},
 	.gamma = {
 		.header.type = CAMSS_PARAMS_GAMMA,
+		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
+				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
+	},
+	.bpcabf = {
+		.header.type = CAMSS_PARAMS_BPCABF,
 		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
 				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
 	},
@@ -1626,6 +1866,7 @@ static void ope_run_job(struct ope_ctx *ctx, bool ctx_changed)
 		ope->hw_running = true;
 	}
 
+	ope_prog_bpcabf(ctx, ctx_changed);
 	ope_prog_wb(ctx, ctx_changed);
 	ope_prog_bayer2rgb(ctx, ctx_changed);
 	ope_prog_color_correct(ctx, ctx_changed);
