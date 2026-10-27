@@ -30,6 +30,7 @@ union camss_isp_params_block {
 	struct camss_params_chroma_enhan_v1_2   chroma_enhan;
 	struct camss_params_color_correct_v1_3  color_correct;
 	struct camss_params_glut_v1_5           glut;
+	struct camss_params_bpcabf_v4_1         bpcabf;
 };
 
 typedef void (*camss_isp_params_handler_fn)(void *priv, const union camss_isp_params_block *block);
