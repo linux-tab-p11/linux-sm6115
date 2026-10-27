@@ -29,6 +29,7 @@
  *	&struct camss_params_lsc
  * @CAMSS_PARAMS_BPCABF: bad pixel correction and adaptive Bayer filter
  *	(CLC_BPCABF), &struct camss_params_bpcabf
+ * @CAMSS_PARAMS_WNR: wavelet noise reduction (CLC_WNR), &struct camss_params_wnr
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN = 1,
@@ -37,6 +38,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_GAMMA = 4,
 	CAMSS_PARAMS_LSC = 5,
 	CAMSS_PARAMS_BPCABF = 6,
+	CAMSS_PARAMS_WNR = 7,
 };
 
 /* Number of entries in each gamma channel LUT. */
@@ -349,6 +351,76 @@ struct camss_params_bpcabf {
 	__u16 _pad1[3];
 } __attribute__((aligned(8)));
 
+/* Wavelet layers of the luma and chroma noise reduction */
+#define CAMSS_WNR_LUMA_LAYERS		3
+#define CAMSS_WNR_CHROMA_LAYERS		4
+/* Anchors of the radial modulation */
+#define CAMSS_WNR_RADIAL_ANCHORS	4
+
+/**
+ * struct camss_params_wnr - wavelet noise reduction
+ *
+ * Implements the CLC_WNR module of the OPE, in the YUV domain: it shrinks the
+ * wavelet coefficients of 3 luma and 4 chroma layers against a noise model,
+ * optionally modulated by the distance from the centre of the image. The
+ * fields hold the values of the hardware registers, except for the radial
+ * modulation, from which the driver computes the per stripe geometry.
+ *
+ * @luma_enable:          enable the luma noise reduction
+ * @chroma_enable:        enable the chroma noise reduction
+ * @luma_layer_enable:    enable each luma layer
+ * @luma_weight:          weight of the filtered layer (5u, 16 = 1.0)
+ * @luma_threshold:       threshold of each layer (12u)
+ * @luma_noise_inv:       inverse noise level of each layer (17u)
+ * @chroma_layer_enable:  enable each chroma layer
+ * @chroma_weight:        weight of the filtered layer (5u, 16 = 1.0)
+ * @chroma_flag:          per layer mode flag
+ * @chroma_threshold:     thresholds of each layer, for the two chroma
+ *                        components (12u)
+ * @chroma_noise_inv:     inverse noise levels of each layer (17u)
+ *
+ * Radial modulation, against the squared distance from the centre of the
+ * plane normalised to the far corner:
+ *
+ * @luma_radial_enable, @chroma_radial_enable: modulate the strength of each
+ *                        layer with the distance
+ * @luma_weight_radial_enable, @chroma_weight_radial_enable: modulate the
+ *                        weight of each layer with the distance
+ * @radial_anchor:        squared distances of the anchors (12u Q12,
+ *                        4096 = far corner)
+ * @luma_strength_cf, @chroma_strength_cf: strength scale at the anchors
+ *                        (8u Q8)
+ * @luma_weight_cf, @chroma_weight_cf: weight scale at the anchors (8u Q8)
+ *
+ * @header:               block header; @header.type = CAMSS_PARAMS_WNR
+ * @_pad0, @_pad1:        padding, must be zero
+ */
+struct camss_params_wnr {
+	struct v4l2_isp_block_header header;
+	__u8 luma_enable;
+	__u8 chroma_enable;
+	__u8 luma_layer_enable[CAMSS_WNR_LUMA_LAYERS];
+	__u8 luma_weight[CAMSS_WNR_LUMA_LAYERS];
+	__u8 luma_radial_enable[CAMSS_WNR_LUMA_LAYERS];
+	__u8 luma_weight_radial_enable[CAMSS_WNR_LUMA_LAYERS];
+	__u8 chroma_layer_enable[CAMSS_WNR_CHROMA_LAYERS];
+	__u8 chroma_weight[CAMSS_WNR_CHROMA_LAYERS];
+	__u8 chroma_flag[CAMSS_WNR_CHROMA_LAYERS];
+	__u8 chroma_radial_enable[CAMSS_WNR_CHROMA_LAYERS];
+	__u8 chroma_weight_radial_enable[CAMSS_WNR_CHROMA_LAYERS];
+	__u8 luma_strength_cf[CAMSS_WNR_RADIAL_ANCHORS];
+	__u8 luma_weight_cf[CAMSS_WNR_RADIAL_ANCHORS];
+	__u8 chroma_strength_cf[CAMSS_WNR_RADIAL_ANCHORS];
+	__u8 chroma_weight_cf[CAMSS_WNR_RADIAL_ANCHORS];
+	__u8 _pad0[2];
+	__u16 radial_anchor[CAMSS_WNR_RADIAL_ANCHORS];
+	__u16 luma_threshold[CAMSS_WNR_LUMA_LAYERS];
+	__u16 chroma_threshold[2][CAMSS_WNR_CHROMA_LAYERS];
+	__u16 _pad1;
+	__u32 luma_noise_inv[CAMSS_WNR_LUMA_LAYERS];
+	__u32 chroma_noise_inv[2][CAMSS_WNR_CHROMA_LAYERS];
+} __attribute__((aligned(8)));
+
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
 	sizeof(struct camss_params_lsc)
 
@@ -357,6 +429,7 @@ struct camss_params_bpcabf {
 	 sizeof(struct camss_params_chroma_enhan)	+\
 	 sizeof(struct camss_params_color_correct)	+\
 	 sizeof(struct camss_params_gamma)	+\
-	 sizeof(struct camss_params_bpcabf))
+	 sizeof(struct camss_params_bpcabf)	+\
+	 sizeof(struct camss_params_wnr))
 
 #endif /* _UAPI_LINUX_QCOM_CAMSS_CONFIG_H */
