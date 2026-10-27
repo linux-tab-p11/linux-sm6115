@@ -363,6 +363,13 @@ struct ope_fmt_state {
 #define OPE_STRIPE_MIN_W	16
 #define OPE_STRIPE_MIN_H	OPE_STRIPE_MIN_W
 #define OPE_MAX_STRIPE		16
+/*
+ * Pixels read beyond each side of a stripe, and cropped from its output:
+ * the filters of the pipeline need the neighbourhood of the pixels at the
+ * edges of the stripe, or seams show between stripes. Multiple of 8 to keep
+ * the alignment of the packed Bayer formats.
+ */
+#define OPE_STRIPE_OVERLAP	32
 #define OPE_ALIGN_H		1
 #define OPE_ALIGN_W		1
 #define OPE_MIN_W		24
@@ -527,6 +534,8 @@ struct ope_dsc_config {
 	u32 output_height;
 	u32 phase_step_h;
 	u32 phase_step_v;
+	u32 phase_init_h;
+	u32 crop_first_pixel;
 	u32 crop_last_pixel;
 	u32 crop_last_line;
 };
@@ -795,10 +804,11 @@ static unsigned int ope_split_stripes(unsigned int src_width, unsigned int align
 	if (src_width > OPE_MAX_W)
 		return 0;
 
-	nstripes = DIV_ROUND_UP(src_width, OPE_STRIPE_MAX_W);
-	w = ALIGN(DIV_ROUND_UP(src_width, nstripes), max(2u, 1u << align));
+	/* Room for the overlap on both sides of the stripes */
+	nstripes = DIV_ROUND_UP(src_width, OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP);
+	w = ALIGN(DIV_ROUND_UP(src_width, nstripes), max(8u, 1u << align));
 
-	v4l_bound_align_image(&w, OPE_STRIPE_MIN_W, OPE_STRIPE_MAX_W, align,
+	v4l_bound_align_image(&w, OPE_STRIPE_MIN_W, OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP, 3,
 			      height, OPE_STRIPE_MIN_H, OPE_STRIPE_MAX_H,
 			      OPE_ALIGN_H, 0);
 
@@ -811,171 +821,54 @@ static unsigned int ope_split_stripes(unsigned int src_width, unsigned int align
 	return nstripes;
 }
 
-static unsigned int ope_calc_h_scale(unsigned int src, unsigned int dst,
-				     const unsigned int *widths, unsigned int nstripes,
-				     unsigned int c_hsub, unsigned int sw_align)
-{
-	unsigned int last_sw = widths[nstripes - 1];
-	unsigned int denom;
-
-	if (src == dst)
-		return DS_Q21(src, src);
-
-	/* Find the smallest h_scale denominator >= dst such that the
-	 * last-stripe adjustment can satisfy both Y and C pixel counts.
-	 */
-	for (denom = dst; denom <= dst + 16 * nstripes; denom++) {
-		unsigned int hs = DS_Q21(src, denom);
-		unsigned int tw = 0, tc = 0;
-		unsigned int ry, rc, s_y, s_c, s, i;
-
-		for (i = 0; i < nstripes - 1; i++) {
-			tw += DS_OUTPUT_PIX(widths[i], 0, hs);
-			tc += DS_OUTPUT_PIX(widths[i] / c_hsub, 0, hs);
-		}
-
-		if (tw > dst || tc > dst / c_hsub)
-			continue;
-
-		ry = dst - tw;
-		rc = dst / c_hsub - tc;
-		s_y = DIV_ROUND_UP((u64)ry * hs, Q21(1));
-		s_c = DIV_ROUND_UP((u64)rc * hs, Q21(1)) * c_hsub;
-		s = ALIGN(max(s_y, s_c), sw_align);
-
-		s = clamp(s, OPE_STRIPE_MIN_W, last_sw);
-		tw += DS_OUTPUT_PIX(s, 0, hs);
-		tc += DS_OUTPUT_PIX(s / c_hsub, 0, hs);
-
-		if (tw == dst && tc * c_hsub == dst)
-			return hs;
-	}
-
-	return DS_Q21(src, dst);
-}
-
 static unsigned int ope_calc_v_scale(unsigned int src, unsigned int dst)
 {
 	return DS_Q21(src, dst);
 }
 
-static void ope_gen_stripe_chroma_dsc(struct ope_ctx *ctx,
-				      struct ope_stripe *stripe)
+/*
+ * Downscaling of one stripe for one plane. The stripe reads input pixels
+ * [first, first + width) of the plane; output pixel X of the whole plane
+ * covers input [X * step, (X + 1) * step), with step in Q21. The stripe
+ * produces the outputs [out_first, out_end), with the downscaler phase
+ * aligned to the whole plane, and the crop keeps them.
+ */
+static void ope_gen_stripe_ds(struct ope_dsc_config *dsc, unsigned int first,
+			      unsigned int width, unsigned int height,
+			      unsigned int out_first, unsigned int out_end,
+			      unsigned int out_height, u32 step, u32 v_step)
 {
-	struct ope_dsc_config *dsc = &stripe->dsc[OPE_DS_C_PRE];
-	const struct ope_fmt *fmt = ctx->fmt_out.fmt;
+	/* First output whose input starts within the stripe */
+	unsigned int start = DIV_ROUND_UP_ULL(Q21(first), step);
+	u32 phase = (u64)start * step - Q21(first);
 
-	dsc->input_width  = stripe->src.width;
-	dsc->input_height = stripe->src.height;
-
-	dsc->output_width  = dsc->input_width  / fmt->c_hsub;
-	dsc->output_height = dsc->input_height / fmt->c_vsub;
-
-	dsc->phase_step_h = DS_Q21(dsc->input_width, dsc->output_width);
-	dsc->phase_step_v = DS_Q21(dsc->input_height, dsc->output_height);
-}
-
-static void ope_gen_stripe_dsc(struct ope_ctx *ctx, struct ope_stripe *stripe,
-			       unsigned int h_scale, unsigned int v_scale)
-{
-	struct ope_dsc_config *dsc_c = &stripe->dsc[OPE_DS_C_DISP];
-	struct ope_dsc_config *dsc_y = &stripe->dsc[OPE_DS_Y_DISP];
-	unsigned int sw = stripe->src.width;
-	unsigned int sw_c = stripe->dsc[OPE_DS_C_PRE].output_width;
-
-	dsc_c->phase_step_h = dsc_y->phase_step_h = h_scale;
-	dsc_c->phase_step_v = dsc_y->phase_step_v = v_scale;
-
-	dsc_c->input_width  = stripe->dsc[OPE_DS_C_PRE].output_width;
-	dsc_c->input_height = stripe->dsc[OPE_DS_C_PRE].output_height;
-	dsc_y->input_width  = stripe->src.width;
-	dsc_y->input_height = stripe->src.height;
-
-	/* Clip the output so the WE always receives the expected count */
-	dsc_y->output_width  = DS_OUTPUT_PIX(sw, 0, h_scale);
-	dsc_y->output_height = DS_OUTPUT_PIX(stripe->src.height, 0, v_scale);
-	dsc_c->output_width  = DS_OUTPUT_PIX(sw_c, 0, h_scale);
-	dsc_c->output_height = DS_OUTPUT_PIX(stripe->dsc[OPE_DS_C_PRE].output_height, 0, v_scale);
-
-	dsc_y->output_width  = max_t(unsigned int, dsc_y->output_width, 1);
-	dsc_y->output_height = max_t(unsigned int, dsc_y->output_height, 1);
-	dsc_c->output_width  = max_t(unsigned int, dsc_c->output_width, 1);
-	dsc_c->output_height = max_t(unsigned int, dsc_c->output_height, 1);
-
-	dsc_y->crop_last_pixel = dsc_y->output_width  - 1;
-	dsc_y->crop_last_line  = dsc_y->output_height - 1;
-	dsc_c->crop_last_pixel = dsc_c->output_width  - 1;
-	dsc_c->crop_last_line  = dsc_c->output_height - 1;
-}
-
-static void ope_gen_stripe_yuv_dst(struct ope_ctx *ctx, struct ope_stripe *stripe,
-				   dma_addr_t dst, const struct v4l2_rect *compose)
-{
-	const struct ope_fmt_state *fo = &ctx->fmt_out;
-	const struct ope_hw_fmt *hw = ope_find_hw_fmt(fo->fmt->fourcc);
-	struct ope_stripe *prev = ope_prev_stripe(ctx, stripe);
-	unsigned int bpl = fo->bytesperline;
-	unsigned int img_h = fo->height;
-	unsigned int c_stride;
-	unsigned int x_init;
-	dma_addr_t base;
-
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].enabled = true;
-	stripe->dst[OPE_WR_CLIENT_DISP_C].enabled = true;
-
-	/* Y plane */
-	base = dst + compose->top * bpl;
-
-	if (prev)
-		x_init = prev->dst[OPE_WR_CLIENT_DISP_Y].x_init +
-			 prev->dst[OPE_WR_CLIENT_DISP_Y].width;
-	else
-		x_init = compose->left;
-
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].addr   = base;
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].x_init = x_init;
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].width  = stripe->dsc[OPE_DS_Y_DISP].output_width;
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].height = stripe->dsc[OPE_DS_Y_DISP].output_height;
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].stride = bpl;
-	stripe->dst[OPE_WR_CLIENT_DISP_Y].format = OPE_PACKER_FMT_PLAIN_8;
-
-	/* UV plane (appended to Y plane)*/
-	c_stride = bpl * 2 / fo->fmt->c_hsub;
-	base = dst + bpl * img_h + (compose->top / fo->fmt->c_vsub) * c_stride;
-
-	if (prev)
-		x_init = prev->dst[OPE_WR_CLIENT_DISP_C].x_init +
-			 prev->dst[OPE_WR_CLIENT_DISP_C].width;
-	else
-		x_init = compose->left * 2 / fo->fmt->c_hsub;
-
-	stripe->dst[OPE_WR_CLIENT_DISP_C].addr   = base;
-	stripe->dst[OPE_WR_CLIENT_DISP_C].x_init = x_init;
-	stripe->dst[OPE_WR_CLIENT_DISP_C].format = hw ? hw->packer : OPE_PACKER_FMT_PLAIN_8;
-	stripe->dst[OPE_WR_CLIENT_DISP_C].width  = stripe->dsc[OPE_DS_C_DISP].output_width * 2;
-	stripe->dst[OPE_WR_CLIENT_DISP_C].height = stripe->dsc[OPE_DS_C_DISP].output_height;
-
-	switch (fo->fmt->fourcc) {
-	case V4L2_PIX_FMT_GREY:
-		stripe->dst[OPE_WR_CLIENT_DISP_C].enabled = false;
-		break;
-	default:
-		stripe->dst[OPE_WR_CLIENT_DISP_C].stride = c_stride;
-		break;
-	}
+	dsc->input_width = width;
+	dsc->input_height = height;
+	dsc->phase_step_h = step;
+	dsc->phase_step_v = v_step;
+	dsc->phase_init_h = phase;
+	dsc->output_width = DS_OUTPUT_PIX(width, phase, step);
+	dsc->output_height = out_height;
+	dsc->crop_first_pixel = out_first - start;
+	dsc->crop_last_pixel = out_end - 1 - start;
+	dsc->crop_last_line = out_height - 1;
 }
 
 static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 {
 	const struct ope_fmt_state *fi = &ctx->fmt_in;
 	const struct ope_hw_fmt *src_hw = ope_find_hw_fmt(fi->fmt->fourcc);
-	unsigned int h_scale, v_scale, num_stripes, x_out, x_out_c, x_in;
 	const struct ope_fmt_state *fo = &ctx->fmt_out;
+	const struct ope_hw_fmt *dst_hw = ope_find_hw_fmt(fo->fmt->fourcc);
+	unsigned int c_hsub = fo->fmt->c_hsub, c_vsub = fo->fmt->c_vsub;
+	unsigned int bpl = fo->bytesperline, c_stride = bpl * 2 / c_hsub;
+	unsigned int widths[OPE_MAX_STRIPE], starts[OPE_MAX_STRIPE + 1];
+	unsigned int num_stripes, out_h, out_h_c;
 	const struct v4l2_rect *compose, *crop;
-	unsigned int c_hsub = fo->fmt->c_hsub;
-	unsigned int widths[OPE_MAX_STRIPE];
 	struct v4l2_subdev_state *sd_state;
 	struct v4l2_subdev *proc_sd;
+	dma_addr_t dst_y, dst_c;
+	u32 h_scale, v_scale;
 	int ret = 0;
 	u32 height;
 
@@ -1000,58 +893,92 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 		goto out;
 	}
 
-	h_scale = ope_calc_h_scale(crop->width,  compose->width, widths, num_stripes, c_hsub,
-				   max(2u, 1u << fi->fmt->align));
-	v_scale = ope_calc_v_scale(crop->height, compose->height);
+	starts[0] = 0;
+	for (unsigned int i = 0; i < num_stripes; i++)
+		starts[i + 1] = starts[i] + widths[i];
 
-	x_out = x_out_c = 0;
-	x_in = 0;
+	h_scale = DS_Q21(crop->width, compose->width);
+	v_scale = ope_calc_v_scale(crop->height, compose->height);
+	out_h = DS_OUTPUT_PIX(height, 0, v_scale);
+	out_h_c = DS_OUTPUT_PIX(height / c_vsub, 0, v_scale);
+
 	ctx->bpcabf_width = crop->width;
 	ctx->bpcabf_height = crop->height;
 
+	dst_y = dst + compose->top * bpl;
+	dst_c = dst + bpl * fo->height + (compose->top / c_vsub) * c_stride;
+
 	for (unsigned int i = 0; i < num_stripes; i++) {
 		struct ope_stripe *stripe = &ctx->stripe[i];
+		bool last = i == num_stripes - 1;
+		unsigned int first, end, width;
+		unsigned int y0, y1, c0, c1;
 
 		memset(stripe, 0, sizeof(*stripe));
 
-		stripe->src.addr = src;
-		stripe->src.x = x_in;
-		stripe->src.width = widths[i];
+		/* Input read by the stripe: its own pixels and the overlap */
+		first = starts[i] > OPE_STRIPE_OVERLAP ? starts[i] - OPE_STRIPE_OVERLAP : 0;
+		end = min(starts[i + 1] + OPE_STRIPE_OVERLAP, crop->width);
+		width = end - first;
+
+		stripe->src.addr = src + first * fi->fmt->depth / 8;
+		stripe->src.x = first;
+		stripe->src.width = width * fi->fmt->depth / 8;
 		stripe->src.height = height;
 		stripe->src.stride = fi->bytesperline;
 		stripe->src.location = ope_stripe_location(i, num_stripes);
 		stripe->src.pattern = src_hw ? src_hw->pattern : 0;
 		stripe->src.format = src_hw ? src_hw->unpacker : 0;
 
-		src += stripe->src.width * fi->fmt->depth / 8;
-		x_in += stripe->src.width;
+		/* Outputs of the stripe: those starting in its own input pixels */
+		y0 = i ? DIV_ROUND_UP_ULL(Q21(starts[i]), h_scale) : 0;
+		y1 = last ? compose->width : DIV_ROUND_UP_ULL(Q21(starts[i + 1]), h_scale);
+		c0 = i ? DIV_ROUND_UP_ULL(Q21(starts[i] / c_hsub), h_scale) : 0;
+		c1 = last ? compose->width / c_hsub :
+			    DIV_ROUND_UP_ULL(Q21(starts[i + 1] / c_hsub), h_scale);
 
-		/* Last-stripe adjustment: compute the minimum input width that
-		 * delivers exactly the remaining output pixels for Y and C.
-		 */
-		if (ope_stripe_is_last(stripe)) {
-			unsigned int rem_y = compose->width - x_out;
-			unsigned int rem_c = compose->width / c_hsub - x_out_c;
-			unsigned int s_y = DIV_ROUND_UP((u64)rem_y * h_scale, Q21(1));
-			unsigned int s_c = DIV_ROUND_UP((u64)rem_c * h_scale, Q21(1)) * c_hsub;
-			unsigned int s = ALIGN(max(s_y, s_c), max(2u, 1u << fi->fmt->align));
+		/* Chroma subsampling before the display downscalers */
+		stripe->dsc[OPE_DS_C_PRE] = (struct ope_dsc_config) {
+			.input_width = width,
+			.input_height = height,
+			.output_width = width / c_hsub,
+			.output_height = height / c_vsub,
+			.phase_step_h = DS_Q21(width, width / c_hsub),
+			.phase_step_v = DS_Q21(height, height / c_vsub),
+		};
+		ope_gen_stripe_ds(&stripe->dsc[OPE_DS_Y_DISP], first, width, height,
+				  y0, y1, out_h, h_scale, v_scale);
+		ope_gen_stripe_ds(&stripe->dsc[OPE_DS_C_DISP], first / c_hsub,
+				  width / c_hsub, height / c_vsub, c0, c1, out_h_c,
+				  h_scale, v_scale);
 
-			stripe->src.width = clamp(s, OPE_STRIPE_MIN_W, stripe->src.width);
+		if (stripe->dsc[OPE_DS_Y_DISP].crop_last_pixel >=
+		    stripe->dsc[OPE_DS_Y_DISP].output_width ||
+		    stripe->dsc[OPE_DS_C_DISP].crop_last_pixel >=
+		    stripe->dsc[OPE_DS_C_DISP].output_width) {
+			ret = -ERANGE;
+			goto out;
 		}
 
-		ope_gen_stripe_chroma_dsc(ctx, stripe);
-		ope_gen_stripe_dsc(ctx, stripe, h_scale, v_scale);
-		ope_gen_stripe_yuv_dst(ctx, stripe, dst, compose);
-
-		x_out += stripe->dsc[OPE_DS_Y_DISP].output_width;
-		x_out_c += stripe->dsc[OPE_DS_C_DISP].output_width;
-
-		/* Width in bytes for the fetch engine */
-		stripe->src.width = stripe->src.width * fi->fmt->depth / 8;
+		stripe->dst[OPE_WR_CLIENT_DISP_Y] = (typeof(stripe->dst[0])) {
+			.enabled = true,
+			.addr = dst_y,
+			.x_init = compose->left + y0,
+			.width = y1 - y0,
+			.height = out_h,
+			.stride = bpl,
+			.format = OPE_PACKER_FMT_PLAIN_8,
+		};
+		stripe->dst[OPE_WR_CLIENT_DISP_C] = (typeof(stripe->dst[0])) {
+			.enabled = fo->fmt->fourcc != V4L2_PIX_FMT_GREY,
+			.addr = dst_c,
+			.x_init = (compose->left / c_hsub + c0) * 2,
+			.width = (c1 - c0) * 2,
+			.height = out_h_c,
+			.stride = c_stride,
+			.format = dst_hw ? dst_hw->packer : OPE_PACKER_FMT_PLAIN_8,
+		};
 	}
-
-	if (x_out != compose->width || x_out_c != compose->width / c_hsub)
-		ret = -ERANGE;
 
 out:
 	v4l2_subdev_unlock_state(sd_state);
@@ -1468,7 +1395,8 @@ static void ope_prog_crop_rnd_clamp(struct ope_dev *ope, const struct ope_stripe
 		}
 
 		ope_write_pp(ope, OPE_PP_CROP_RND_CLAMP_CROP_PIXEL_CFG(cbase),
-			     FIELD_PREP(OPE_PP_CROP_RND_CLAMP_CROP_FIRST, 0) |
+			     FIELD_PREP(OPE_PP_CROP_RND_CLAMP_CROP_FIRST,
+					dsc->crop_first_pixel) |
 			     FIELD_PREP(OPE_PP_CROP_RND_CLAMP_CROP_LAST,
 					dsc->crop_last_pixel));
 		ope_write_pp(ope, OPE_PP_CROP_RND_CLAMP_CROP_LINE_CFG(cbase),
@@ -1544,6 +1472,8 @@ static void ope_prog_stripe(struct ope_ctx *ctx, struct ope_stripe *stripe)
 			     ((dsc->input_width - 1) << 16) | (dsc->input_height - 1));
 		ope_write_pp(ope, OPE_PP_DOWNSCALE_MN_DS_MN_H_CFG(base),
 			     dsc->phase_step_h);
+		ope_write_pp(ope, OPE_PP_DOWNSCALE_MN_DS_MN_H_PHASE_CFG(base),
+			     dsc->phase_init_h);
 		ope_write_pp(ope, OPE_PP_DOWNSCALE_MN_DS_MN_V_CFG(base),
 			     dsc->phase_step_v);
 		ope_write_pp(ope, OPE_PP_DOWNSCALE_MN_CFG(base),
