@@ -451,7 +451,8 @@ struct camss_params_wnr {
  * @activity_clamp_threshold: threshold of the activity clamp (8u)
  * @clamp_upper:          upper clamp of the sharpening (9s)
  * @clamp_lower:          lower clamp of the sharpening (9s)
- * @nz_flags:             per tap flags of the kernels (2u)
+ * @nz_flags:             tap flags of the kernels (2u): bit 0 enables the
+ *                        taps, with all at 0 only the centre tap works
  * @sharpen_coeff:        sharpening kernel (10s, 11s and 12s for the last two)
  * @lpf_coeff:            low pass kernel (same format)
  * @contrast_coeff:       coefficients of the contrast min-max (8u)
