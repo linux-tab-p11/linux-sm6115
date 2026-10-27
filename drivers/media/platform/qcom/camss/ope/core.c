@@ -324,6 +324,48 @@ struct ope_fmt_state {
 #define		OPE_PP_WNR_RNR_CF			GENMASK(15, 8)
 #define		OPE_PP_WNR_RNR_SHIFT			GENMASK(20, 16)
 
+#define OPE_PP_ASF_BASE				0x2600
+#define OPE_PP_ASF_DMI_CFG				(OPE_PP_ASF_BASE + 0x08)
+#define		OPE_PP_ASF_DMI_CFG_AUTO_LOAD_EN		BIT(20)
+#define OPE_PP_ASF_DMI_LUT_CFG				(OPE_PP_ASF_BASE + 0x0c)
+#define		OPE_PP_ASF_DMI_LUT_SEL_1		1
+#define		OPE_PP_ASF_DMI_LUT_SEL_2		2
+#define OPE_PP_ASF_DMI_DATA				(OPE_PP_ASF_BASE + 0x10)
+#define OPE_PP_ASF_DMI_LUT_BANK_CFG			(OPE_PP_ASF_BASE + 0x58)
+#define OPE_PP_ASF_MODULE_LUT_BANK_CFG			(OPE_PP_ASF_BASE + 0x5c)
+#define OPE_PP_ASF_MODULE_CFG				(OPE_PP_ASF_BASE + 0x60)
+#define		OPE_PP_ASF_MODULE_CFG_EN		BIT(0)
+#define		OPE_PP_ASF_MODULE_CFG_MODE		GENMASK(6, 2)
+#define		OPE_PP_ASF_MODULE_CFG_STRENGTH		GENMASK(12, 8)
+#define OPE_PP_ASF_CLAMP_CFG				(OPE_PP_ASF_BASE + 0x68)
+#define		OPE_PP_ASF_CLAMP_LOWER			GENMASK(8, 0)
+#define		OPE_PP_ASF_CLAMP_UPPER			GENMASK(20, 12)
+#define		OPE_PP_ASF_ACTIVITY_CLAMP_THRESH	GENMASK(31, 24)
+#define OPE_PP_ASF_TARGET_CFG				(OPE_PP_ASF_BASE + 0x6c)
+#define		OPE_PP_ASF_LUMA_TARGET			GENMASK(7, 0)
+#define		OPE_PP_ASF_GAIN_CAP			GENMASK(15, 8)
+#define		OPE_PP_ASF_MEDIAN_LOWER			GENMASK(23, 20)
+#define		OPE_PP_ASF_MEDIAN_UPPER			GENMASK(29, 26)
+#define OPE_PP_ASF_NZ_CFG				(OPE_PP_ASF_BASE + 0x70)
+#define OPE_PP_ASF_SHARPEN_CFG(n)			(OPE_PP_ASF_BASE + 0x74 + 4 * (n))
+#define OPE_PP_ASF_LPF_CFG(n)				(OPE_PP_ASF_BASE + 0x88 + 4 * (n))
+#define OPE_PP_ASF_RNR_INIT_CFG_0			(OPE_PP_ASF_BASE + 0x9c)
+#define		OPE_PP_ASF_RNR_BX			GENMASK(13, 0)
+#define		OPE_PP_ASF_RNR_BY			GENMASK(29, 16)
+#define OPE_PP_ASF_RNR_ANCHOR_CFG(n)			(OPE_PP_ASF_BASE + 0xa0 + 4 * (n))
+#define OPE_PP_ASF_RNR_INIT_CFG_1			(OPE_PP_ASF_BASE + 0xac)
+#define		OPE_PP_ASF_RNR_R_SQUARE_SHIFT		GENMASK(4, 0)
+#define		OPE_PP_ASF_RNR_R_SQUARE_SCALE		GENMASK(14, 8)
+#define OPE_PP_ASF_RNR_INIT_CFG_2			(OPE_PP_ASF_BASE + 0xb0)
+#define		OPE_PP_ASF_RNR_R_SQUARE_INIT		GENMASK(27, 0)
+#define OPE_PP_ASF_RNR_ACTIVITY_CF(n)			(OPE_PP_ASF_BASE + 0xb4 + 4 * (n))
+#define OPE_PP_ASF_RNR_ACTIVITY_SLOPE(n)		(OPE_PP_ASF_BASE + 0xc0 + 4 * (n))
+#define OPE_PP_ASF_RNR_ACTIVITY_SHIFT(n)		(OPE_PP_ASF_BASE + 0xcc + 4 * (n))
+#define OPE_PP_ASF_RNR_GAIN_CF(n)			(OPE_PP_ASF_BASE + 0xd8 + 4 * (n))
+#define OPE_PP_ASF_RNR_GAIN_SLOPE(n)			(OPE_PP_ASF_BASE + 0xe4 + 4 * (n))
+#define OPE_PP_ASF_RNR_GAIN_SHIFT(n)			(OPE_PP_ASF_BASE + 0xf0 + 4 * (n))
+#define OPE_PP_ASF_CONTRAST_CFG(n)			(OPE_PP_ASF_BASE + 0xfc + 4 * (n))
+
 #define OPE_PP_BPCABF_BASE			0x400
 #define OPE_PP_BPCABF_DMI_CFG				(OPE_PP_BPCABF_BASE + 0x08)
 #define		OPE_PP_BPCABF_DMI_CFG_AUTO_LOAD_EN	BIT(20)
@@ -615,6 +657,7 @@ struct ope_config {
 	struct camss_params_glut_v1_5		glut;
 	struct camss_params_bpcabf_v4_1		bpcabf;
 	struct camss_params_wnr_v2_4		wnr;
+	struct camss_params_asf_v3_2		asf;
 	struct ope_params_demo			demo;
 };
 
@@ -748,6 +791,7 @@ struct ope_dev {
 
 	/* Bank of the noise LUT of the adaptive Bayer filter in use */
 	u8			bpcabf_bank;
+	u8			asf_bank;
 };
 
 /* -------- Register accessors -------- */
@@ -1417,6 +1461,177 @@ static void ope_prog_wnr_stripe(struct ope_ctx *ctx, const struct ope_stripe *st
 				  ctx->bpcabf_width / 2, ctx->bpcabf_height / 2);
 }
 
+/*
+ * Adaptive spatial filter (sharpening). The radial modulation compares the
+ * squared distance from the centre, shifted to 12 bits at the far corner,
+ * against three anchors; the activity and gain scales start from a value at
+ * each anchor and follow a slope up to the next one.
+ */
+static unsigned int ope_asf_r2_shift(u64 r2max)
+{
+	return fls64(r2max) > 12 ? fls64(r2max) - 12 : 0;
+}
+
+/*
+ * Slope of dcf (Q8) over da as a 12 bit signed mantissa and a shift: the
+ * hardware applies slope / 2^(9 + shift) per unit of squared distance.
+ */
+static void ope_asf_slope(int dcf, u32 da, u16 *slope, u8 *shift)
+{
+	u64 num = abs(dcf), den = (u64)da * 256;
+	unsigned int k = 0;
+	u64 m;
+
+	*slope = 0;
+	*shift = 0;
+	if (!num || !da)
+		return;
+
+	while (k < 31 && (num << k) < 2 * den)
+		k++;
+	m = min_t(u64, (num << (9 + k)) / den, 2047);
+	*slope = (dcf < 0 ? -(int)m : (int)m) & 0xfff;
+	*shift = k;
+}
+
+static void ope_asf_load_luts(struct ope_dev *ope, const struct camss_params_asf_v3_2 *p, u8 bank)
+{
+	const u8 (*l)[CAMSS_ASF_LUT_SIZE_V3_2] = p->lut;
+
+	ope_write_pp(ope, OPE_PP_ASF_DMI_LUT_BANK_CFG, bank);
+
+	ope_write_pp(ope, OPE_PP_ASF_DMI_LUT_CFG, OPE_PP_ASF_DMI_LUT_SEL_1);
+	ope_write_pp(ope, OPE_PP_ASF_DMI_CFG, OPE_PP_ASF_DMI_CFG_AUTO_LOAD_EN);
+	for (unsigned int i = 0; i < CAMSS_ASF_LUT_SIZE_V3_2; i++) {
+		ope_write_pp(ope, OPE_PP_ASF_DMI_DATA,
+			     l[6][i] | l[7][i] << 8 | l[0][i] << 16 | l[2][i] << 24);
+		ope_write_pp(ope, OPE_PP_ASF_DMI_DATA, l[4][i] | l[3][i] << 8);
+	}
+
+	ope_write_pp(ope, OPE_PP_ASF_DMI_LUT_CFG, OPE_PP_ASF_DMI_LUT_SEL_2);
+	ope_write_pp(ope, OPE_PP_ASF_DMI_CFG, OPE_PP_ASF_DMI_CFG_AUTO_LOAD_EN);
+	for (unsigned int i = 0; i < CAMSS_ASF_LUT_SIZE_V3_2; i++)
+		ope_write_pp(ope, OPE_PP_ASF_DMI_DATA, l[1][i] | l[5][i] << 8);
+
+	ope_write_pp(ope, OPE_PP_ASF_DMI_LUT_CFG, 0);
+}
+
+static u32 ope_asf_kernel_pair(const s16 *k, unsigned int i)
+{
+	/* Taps of 10 bits, the last two of 11 and 12 bits */
+	u32 lo_mask = i == 4 ? 0x7ff : 0x3ff;
+	u32 hi_mask = i == 4 ? 0xfff : 0x3ff;
+
+	return ((u16)k[2 * i] & lo_mask) | ((u16)k[2 * i + 1] & hi_mask) << 16;
+}
+
+static void ope_prog_asf(struct ope_ctx *ctx, bool force)
+{
+	struct camss_params_asf_v3_2 *p = &ctx->config.asf;
+	bool enable = !(p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE);
+	bool dirty = p->header.flags & CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+	u32 w = ctx->bpcabf_width, h = ctx->bpcabf_height;
+	u64 r2max = (u64)(w / 2) * (w / 2) + (u64)(h / 2) * (h / 2);
+	unsigned int shift = ope_asf_r2_shift(r2max);
+	struct ope_dev *ope = ctx->ope;
+	u32 a[CAMSS_ASF_RADIAL_ANCHORS_V3_2];
+	u32 nz = 0;
+	u8 bank;
+
+	if (!force && !dirty)
+		return;
+
+	p->header.flags &= ~CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+
+	if (!enable || !p->enable) {
+		ope_write_pp(ope, OPE_PP_ASF_MODULE_CFG, 0);
+		return;
+	}
+
+	/* The DMI port only takes data with the module enabled */
+	ope_write_pp(ope, OPE_PP_ASF_MODULE_CFG,
+		     OPE_PP_ASF_MODULE_CFG_EN |
+		     FIELD_PREP(OPE_PP_ASF_MODULE_CFG_MODE, p->mode >> 2) |
+		     FIELD_PREP(OPE_PP_ASF_MODULE_CFG_STRENGTH, p->strength));
+
+	bank = !ope->asf_bank;
+	ope_asf_load_luts(ope, p, bank);
+	ope_write_pp(ope, OPE_PP_ASF_MODULE_LUT_BANK_CFG, bank);
+	ope->asf_bank = bank;
+
+	ope_write_pp(ope, OPE_PP_ASF_CLAMP_CFG,
+		     FIELD_PREP(OPE_PP_ASF_CLAMP_LOWER, (u16)p->clamp_lower) |
+		     FIELD_PREP(OPE_PP_ASF_CLAMP_UPPER, (u16)p->clamp_upper) |
+		     FIELD_PREP(OPE_PP_ASF_ACTIVITY_CLAMP_THRESH, p->activity_clamp_threshold));
+	ope_write_pp(ope, OPE_PP_ASF_TARGET_CFG,
+		     FIELD_PREP(OPE_PP_ASF_LUMA_TARGET, p->luma_target) |
+		     FIELD_PREP(OPE_PP_ASF_GAIN_CAP, p->gain_cap) |
+		     FIELD_PREP(OPE_PP_ASF_MEDIAN_LOWER, p->median_blend_lower) |
+		     FIELD_PREP(OPE_PP_ASF_MEDIAN_UPPER, p->median_blend_upper));
+
+	for (unsigned int i = 0; i < 8; i++)
+		nz |= (p->nz_flags[i] & 3) << (2 * i);
+	ope_write_pp(ope, OPE_PP_ASF_NZ_CFG, nz);
+
+	for (unsigned int i = 0; i < CAMSS_ASF_KERNEL_SIZE_V3_2 / 2; i++) {
+		ope_write_pp(ope, OPE_PP_ASF_SHARPEN_CFG(i),
+			     ope_asf_kernel_pair(p->sharpen_coeff, i));
+		ope_write_pp(ope, OPE_PP_ASF_LPF_CFG(i),
+			     ope_asf_kernel_pair(p->lpf_coeff, i));
+	}
+
+	for (unsigned int i = 0; i < CAMSS_ASF_RADIAL_ANCHORS_V3_2; i++)
+		a[i] = min_t(u64, (r2max * p->radial_anchor[i] >> 12) >> shift, 0xfff);
+
+	for (unsigned int i = 0; i < CAMSS_ASF_RADIAL_ANCHORS_V3_2 - 1; i++) {
+		u16 act_slope, gain_slope;
+		u8 act_shift, gain_shift;
+
+		ope_asf_slope(p->activity_cf[i + 1] - p->activity_cf[i], a[i + 1] - a[i],
+			      &act_slope, &act_shift);
+		ope_asf_slope(p->gain_cf[i + 1] - p->gain_cf[i], a[i + 1] - a[i],
+			      &gain_slope, &gain_shift);
+
+		ope_write_pp(ope, OPE_PP_ASF_RNR_ANCHOR_CFG(i), a[i]);
+		ope_write_pp(ope, OPE_PP_ASF_RNR_ACTIVITY_CF(i),
+			     min_t(u16, p->activity_cf[i], 0x7ff));
+		ope_write_pp(ope, OPE_PP_ASF_RNR_ACTIVITY_SLOPE(i), act_slope);
+		ope_write_pp(ope, OPE_PP_ASF_RNR_ACTIVITY_SHIFT(i), act_shift);
+		ope_write_pp(ope, OPE_PP_ASF_RNR_GAIN_CF(i), min_t(u16, p->gain_cf[i], 0x7ff));
+		ope_write_pp(ope, OPE_PP_ASF_RNR_GAIN_SLOPE(i), gain_slope);
+		ope_write_pp(ope, OPE_PP_ASF_RNR_GAIN_SHIFT(i), gain_shift);
+	}
+
+	ope_write_pp(ope, OPE_PP_ASF_CONTRAST_CFG(0),
+		     p->contrast_coeff[0] | p->contrast_coeff[1] << 16);
+	ope_write_pp(ope, OPE_PP_ASF_CONTRAST_CFG(1),
+		     p->contrast_coeff[2] | p->contrast_coeff[3] << 16);
+	ope_write_pp(ope, OPE_PP_ASF_CONTRAST_CFG(2), p->contrast_coeff[4]);
+}
+
+static void ope_prog_asf_stripe(struct ope_ctx *ctx, const struct ope_stripe *stripe)
+{
+	const struct camss_params_asf_v3_2 *p = &ctx->config.asf;
+	u32 w = ctx->bpcabf_width, h = ctx->bpcabf_height;
+	s32 bx = clamp_t(s32, (s32)stripe->src.x - (s32)(w / 2), -8192, 8191);
+	s32 by = clamp_t(s32, -(s32)(h / 2), -8192, 8191);
+	u64 r2max = (u64)(w / 2) * (w / 2) + (u64)(h / 2) * (h / 2);
+	struct ope_dev *ope = ctx->ope;
+
+	if ((p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE) || !p->enable)
+		return;
+
+	ope_write_pp(ope, OPE_PP_ASF_RNR_INIT_CFG_0,
+		     FIELD_PREP(OPE_PP_ASF_RNR_BX, (u32)bx) |
+		     FIELD_PREP(OPE_PP_ASF_RNR_BY, (u32)by));
+	ope_write_pp(ope, OPE_PP_ASF_RNR_INIT_CFG_1,
+		     FIELD_PREP(OPE_PP_ASF_RNR_R_SQUARE_SHIFT, ope_asf_r2_shift(r2max)) |
+		     FIELD_PREP(OPE_PP_ASF_RNR_R_SQUARE_SCALE, 0x40));
+	ope_write_pp(ope, OPE_PP_ASF_RNR_INIT_CFG_2,
+		     FIELD_PREP(OPE_PP_ASF_RNR_R_SQUARE_INIT,
+				min_t(u64, (s64)bx * bx + (s64)by * by, 0xfffffff)));
+}
+
 static void ope_bpcabf_load_lut(struct ope_dev *ope, const u16 *lut, u8 bank)
 {
 	ope_write_pp(ope, OPE_PP_BPCABF_DMI_LUT_BANK_CFG, bank);
@@ -1571,6 +1786,7 @@ static void ope_prog_bpcabf_stripe(struct ope_ctx *ctx, const struct ope_stripe 
 static void ope_glut_cache_invalidate(struct ope_dev *ope)
 {
 	ope->bpcabf_bank = 0;
+	ope->asf_bank = 0;
 	ope->glut_bank[0].valid = false;
 	ope->glut_bank[1].valid = false;
 	ope->glut_cur_bank = 0;
@@ -1689,6 +1905,7 @@ static void ope_prog_stripe(struct ope_ctx *ctx, struct ope_stripe *stripe)
 	ope_prog_crop_rnd_clamp(ope, stripe);
 	ope_prog_bpcabf_stripe(ctx, stripe);
 	ope_prog_wnr_stripe(ctx, stripe);
+	ope_prog_asf_stripe(ctx, stripe);
 }
 
 static void ope_params_apply_wb(void *priv, const union camss_isp_params_block *block)
@@ -1743,6 +1960,13 @@ static void ope_params_apply_bpcabf(void *priv, const union camss_isp_params_blo
 	camss_isp_params_copy_block(&ctx->config.bpcabf, block, sizeof(ctx->config.bpcabf));
 }
 
+static void ope_params_apply_asf(void *priv, const union camss_isp_params_block *block)
+{
+	struct ope_ctx *ctx = priv;
+
+	camss_isp_params_copy_block(&ctx->config.asf, block, sizeof(ctx->config.asf));
+}
+
 static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_WB_GAIN_V1_4]       = { sizeof(struct camss_params_wb_gain_v1_4) },
 	[CAMSS_PARAMS_CHROMA_ENHAN_V1_2]  = { sizeof(struct camss_params_chroma_enhan_v1_2) },
@@ -1750,6 +1974,7 @@ static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_GLUT_V1_5]          = { sizeof(struct camss_params_glut_v1_5) },
 	[CAMSS_PARAMS_BPCABF_V4_1]        = { sizeof(struct camss_params_bpcabf_v4_1) },
 	[CAMSS_PARAMS_WNR_V2_4]           = { sizeof(struct camss_params_wnr_v2_4) },
+	[CAMSS_PARAMS_ASF_V3_2]           = { sizeof(struct camss_params_asf_v3_2) },
 };
 
 static const camss_isp_params_handler_fn ope_params_handlers[] = {
@@ -1759,6 +1984,7 @@ static const camss_isp_params_handler_fn ope_params_handlers[] = {
 	[CAMSS_PARAMS_GLUT_V1_5]          = ope_params_apply_glut,
 	[CAMSS_PARAMS_BPCABF_V4_1]        = ope_params_apply_bpcabf,
 	[CAMSS_PARAMS_WNR_V2_4]           = ope_params_apply_wnr,
+	[CAMSS_PARAMS_ASF_V3_2]           = ope_params_apply_asf,
 };
 
 static struct vb2_v4l2_buffer *ope_queue_remove(struct ope_ctx *ctx,
@@ -1893,6 +2119,11 @@ static const struct ope_config ope_default_config = {
 	},
 	.wnr = {
 		.header.type = CAMSS_PARAMS_WNR_V2_4,
+		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
+				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
+	},
+	.asf = {
+		.header.type = CAMSS_PARAMS_ASF_V3_2,
 		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
 				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
 	},
@@ -2163,6 +2394,7 @@ static void ope_run_job(struct ope_ctx *ctx)
 
 	ope_prog_bpcabf(ctx, ctx_changed);
 	ope_prog_wnr(ctx, ctx_changed);
+	ope_prog_asf(ctx, ctx_changed);
 	ope_prog_wb(ctx, ctx_changed);
 	ope_prog_bayer2rgb(ctx, ctx_changed);
 	ope_prog_color_correct(ctx, ctx_changed);
