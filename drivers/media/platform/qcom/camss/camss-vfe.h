@@ -120,6 +120,9 @@ struct vfe_hw_ops {
 	void (*vfe_buf_done)(struct vfe_device *vfe, int port_id);
 	void (*vfe_wm_update)(struct vfe_device *vfe, u8 wm, u32 addr,
 			      struct vfe_line *line);
+	int (*register_params)(struct vfe_device *vfe,
+			       struct v4l2_device *v4l2_dev);
+	void (*unregister_params)(struct vfe_device *vfe);
 };
 
 struct vfe_isr_ops {
@@ -169,6 +172,7 @@ struct vfe_device {
 	struct camss_video_ops video_ops;
 	struct device *genpd;
 	struct device_link *genpd_link;
+	void *params;
 };
 
 struct camss_subdev_resources;
@@ -246,6 +250,11 @@ extern const struct vfe_hw_ops vfe_ops_4_7;
 extern const struct vfe_hw_ops vfe_ops_4_8;
 extern const struct vfe_hw_ops vfe_ops_170;
 extern const struct vfe_hw_ops vfe_ops_340;
+
+int vfe_340_params_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev);
+void vfe_340_params_unregister(struct vfe_device *vfe);
+void vfe_340_params_start(struct vfe_device *vfe);
+void vfe_340_params_reg_update_done(struct vfe_device *vfe);
 extern const struct vfe_hw_ops vfe_ops_480;
 extern const struct vfe_hw_ops vfe_ops_680;
 extern const struct vfe_hw_ops vfe_ops_gen3;
