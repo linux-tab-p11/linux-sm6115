@@ -600,6 +600,8 @@ struct ope_dev {
 
 	struct icc_path		*icc_data;
 	struct icc_path		*icc_config;
+	struct clk_bulk_data	*clks;
+	int			num_clks;
 	struct pm_qos_request	qos_req;
 
 	void __iomem		*base;
@@ -3784,15 +3786,33 @@ static int ope_init_power(struct ope_dev *ope)
 	if (ret)
 		return ret;
 
-	ret = devm_pm_clk_create(dev);
-	if (ret)
-		return ret;
-
-	ret = of_pm_clk_add_clks(dev);
-	if (ret < 0)
-		return ret;
+	/*
+	 * Not pm_clk: it keeps the clocks prepared from probe on, and with
+	 * them their parents up to the board XO, whose RPM vote then prevents
+	 * the SoC from reaching XO shutdown and vmin in system suspend. Prepare
+	 * and enable them only while the OPE is runtime active.
+	 */
+	ope->num_clks = devm_clk_bulk_get_all(dev, &ope->clks);
+	if (ope->num_clks < 0)
+		return dev_err_probe(dev, ope->num_clks, "failed to get clocks\n");
 
 	return 0;
+}
+
+static int ope_runtime_suspend(struct device *dev)
+{
+	struct ope_dev *ope = dev_get_drvdata(dev);
+
+	clk_bulk_disable_unprepare(ope->num_clks, ope->clks);
+
+	return 0;
+}
+
+static int ope_runtime_resume(struct device *dev)
+{
+	struct ope_dev *ope = dev_get_drvdata(dev);
+
+	return clk_bulk_prepare_enable(ope->num_clks, ope->clks);
 }
 
 static int ope_init_mmio(struct ope_dev *ope)
@@ -3830,6 +3850,8 @@ static int ope_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	ope->dev = get_device(dev);
+	/* The runtime PM callbacks, which may run during probe, need it */
+	platform_set_drvdata(pdev, ope);
 	init_completion(&ope->reset_complete);
 	mutex_init(&ope->mutex);
 	mutex_init(&ope->reset_mutex);
@@ -3912,7 +3934,7 @@ static const struct of_device_id ope_dt_ids[] = {
 MODULE_DEVICE_TABLE(of, ope_dt_ids);
 
 static const struct dev_pm_ops ope_pm_ops = {
-	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
+	SET_RUNTIME_PM_OPS(ope_runtime_suspend, ope_runtime_resume, NULL)
 };
 
 static struct platform_driver ope_driver = {
