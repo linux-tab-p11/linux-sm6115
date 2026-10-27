@@ -398,7 +398,7 @@ struct ope_fmt_state {
  * edges of the stripe, or seams show between stripes. Multiple of 8 to keep
  * the alignment of the packed Bayer formats.
  */
-#define OPE_STRIPE_OVERLAP	32
+#define OPE_STRIPE_OVERLAP	64
 #define OPE_ALIGN_H		1
 #define OPE_ALIGN_W		1
 #define OPE_MIN_W		24
