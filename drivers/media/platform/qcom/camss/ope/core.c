@@ -297,6 +297,35 @@ struct ope_fmt_state {
 #define OPE_PP_CHROMA_ENHAN_CHROMA_CFG_1			(OPE_PP_CHROMA_ENHAN_BASE + 0x88)
 #define		OPE_PP_CHROMA_ENHAN_CHROMA_CFG_1_KCR GENMASK(31, 21)
 
+#define OPE_PP_WNR_LUMA_BASE			0x1e00
+#define OPE_PP_WNR_CHROMA_BASE			0x2200
+#define OPE_PP_WNR_MODULE_CFG(b)			((b) + 0x60)
+#define		OPE_PP_WNR_MODULE_CFG_EN		BIT(0)
+#define		OPE_PP_WNR_WEIGHT_RADIAL_EN(l)		BIT(8 + (l))
+#define		OPE_PP_WNR_RADIAL_EN(l)			BIT(16 + (l))
+#define		OPE_PP_WNR_LAYER_EN(l)			BIT(24 + (l))
+#define OPE_PP_WNR_LAYER_CFG_0(b, l)			((b) + 0x70 + 0x10 * (l))
+#define		OPE_PP_WNR_WEIGHT			GENMASK(4, 0)
+#define		OPE_PP_WNR_FLAG				BIT(8)
+#define OPE_PP_WNR_LAYER_CFG_1(b, l)			((b) + 0x74 + 0x10 * (l))
+#define OPE_PP_WNR_LAYER_CFG_2(b, l)			((b) + 0x78 + 0x10 * (l))
+#define		OPE_PP_WNR_THRESHOLD			GENMASK(11, 0)
+#define		OPE_PP_WNR_NOISE_INV			GENMASK(29, 12)
+#define OPE_PP_WNR_RNR_INIT_CFG_0(b)			((b) + 0x100)
+#define		OPE_PP_WNR_RNR_BY			GENMASK(13, 0)
+#define		OPE_PP_WNR_RNR_BX			GENMASK(29, 16)
+#define OPE_PP_WNR_RNR_INIT_CFG_1(b)			((b) + 0x104)
+#define		OPE_PP_WNR_RNR_R_SQUARE_INIT		GENMASK(27, 0)
+#define OPE_PP_WNR_RNR_INIT_CFG_2(b)			((b) + 0x108)
+#define		OPE_PP_WNR_RNR_R_SQUARE_SHIFT		GENMASK(4, 0)
+#define		OPE_PP_WNR_RNR_R_SQUARE_SCALE		GENMASK(14, 8)
+#define OPE_PP_WNR_RNR_RSQUARE_CFG(b, n)		((b) + 0x110 + 0x10 * (n))
+#define OPE_PP_WNR_RNR_STRENGTH_CFG(b, n)		((b) + 0x114 + 0x10 * (n))
+#define OPE_PP_WNR_RNR_WEIGHT_CFG(b, n)			((b) + 0x118 + 0x10 * (n))
+#define		OPE_PP_WNR_RNR_SLOPE			GENMASK(7, 0)
+#define		OPE_PP_WNR_RNR_CF			GENMASK(15, 8)
+#define		OPE_PP_WNR_RNR_SHIFT			GENMASK(20, 16)
+
 #define OPE_PP_BPCABF_BASE			0x400
 #define OPE_PP_BPCABF_DMI_CFG				(OPE_PP_BPCABF_BASE + 0x08)
 #define		OPE_PP_BPCABF_DMI_CFG_AUTO_LOAD_EN	BIT(20)
@@ -584,6 +613,7 @@ struct ope_config {
 	struct camss_params_color_correct	color_correct;
 	struct camss_params_gamma		gamma;
 	struct camss_params_bpcabf		bpcabf;
+	struct camss_params_wnr			wnr;
 	struct ope_params_demo			demo;
 };
 
@@ -1214,6 +1244,160 @@ static void ope_prog_gamma(struct ope_ctx *ctx, bool force)
 	ope_write_pp(ope, OPE_PP_GLUT_MODULE_CFG, OPE_PP_GLUT_MODULE_CFG_EN);
 }
 
+/*
+ * Radial modulation of the wavelet noise reduction for a plane of w x h: the
+ * squared distance from the centre is compared, shifted to 12 bits at the
+ * far corner, against anchors; between anchors the scales follow slopes in a
+ * floating point format (mantissa and shift).
+ */
+static unsigned int ope_wnr_r2_shift(u64 r2max)
+{
+	unsigned int shift = fls64(r2max) > 12 ? fls64(r2max) - 12 : 0;
+
+	if (shift && DIV_ROUND_CLOSEST_ULL(r2max, 1ULL << shift) > 4095)
+		shift++;
+
+	return shift;
+}
+
+static void ope_wnr_slope(int dcf, u32 da, u8 *slope, u8 *shift)
+{
+	u64 num = abs(dcf), den = (u64)da * 256;
+	unsigned int k;
+	int m;
+
+	*slope = 0;
+	*shift = 0;
+	if (!num || !da)
+		return;
+
+	if (num >= den) {
+		/* Steeper than the format allows: saturate */
+		*slope = dcf < 0 ? (u8)-127 : 127;
+		return;
+	}
+
+	/* num / den = m * 2^-k with m in [0.5, 1): register m * 256, k - 1 */
+	for (k = 1; k < 32 && (num << (k + 1)) < den; k++)
+		;
+	m = min_t(u64, (num << (k + 8)) / den, 255);
+	*slope = dcf < 0 ? (u8)-m : (u8)m;
+	*shift = min(k - 1, 31u);
+}
+
+static void ope_prog_wnr_radial(struct ope_dev *ope, u32 base, const u8 *strength,
+				const u8 *weight, u64 r2max, const u16 *anchor)
+{
+	unsigned int shift = ope_wnr_r2_shift(r2max);
+	u32 a[CAMSS_WNR_RADIAL_ANCHORS];
+
+	for (unsigned int i = 0; i < CAMSS_WNR_RADIAL_ANCHORS; i++)
+		a[i] = min_t(u64, (r2max * anchor[i] >> 12) >> shift, 0xfff);
+
+	for (unsigned int i = 0; i < CAMSS_WNR_RADIAL_ANCHORS - 1; i++) {
+		u8 s_slope, s_shift, w_slope, w_shift;
+
+		ope_wnr_slope(strength[i + 1] - strength[i], a[i + 1] - a[i], &s_slope, &s_shift);
+		ope_wnr_slope(weight[i + 1] - weight[i], a[i + 1] - a[i], &w_slope, &w_shift);
+
+		ope_write_pp(ope, OPE_PP_WNR_RNR_RSQUARE_CFG(base, i), a[i]);
+		ope_write_pp(ope, OPE_PP_WNR_RNR_STRENGTH_CFG(base, i),
+			     FIELD_PREP(OPE_PP_WNR_RNR_SLOPE, s_slope) |
+			     FIELD_PREP(OPE_PP_WNR_RNR_CF, strength[i]) |
+			     FIELD_PREP(OPE_PP_WNR_RNR_SHIFT, s_shift));
+		ope_write_pp(ope, OPE_PP_WNR_RNR_WEIGHT_CFG(base, i),
+			     FIELD_PREP(OPE_PP_WNR_RNR_SLOPE, w_slope) |
+			     FIELD_PREP(OPE_PP_WNR_RNR_CF, weight[i]) |
+			     FIELD_PREP(OPE_PP_WNR_RNR_SHIFT, w_shift));
+	}
+}
+
+static void ope_prog_wnr(struct ope_ctx *ctx, bool force)
+{
+	struct camss_params_wnr *p = &ctx->config.wnr;
+	bool enable = !(p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE);
+	bool dirty = p->header.flags & CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+	u32 w = ctx->bpcabf_width, h = ctx->bpcabf_height;
+	struct ope_dev *ope = ctx->ope;
+	u32 cfg;
+
+	if (!force && !dirty)
+		return;
+
+	p->header.flags &= ~CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+
+	if (!enable) {
+		ope_write_pp(ope, OPE_PP_WNR_MODULE_CFG(OPE_PP_WNR_LUMA_BASE), 0);
+		ope_write_pp(ope, OPE_PP_WNR_MODULE_CFG(OPE_PP_WNR_CHROMA_BASE), 0);
+		return;
+	}
+
+	/* Luma */
+	cfg = p->luma_enable ? OPE_PP_WNR_MODULE_CFG_EN : 0;
+	for (unsigned int l = 0; l < CAMSS_WNR_LUMA_LAYERS; l++) {
+		cfg |= (p->luma_layer_enable[l] ? OPE_PP_WNR_LAYER_EN(l) : 0) |
+		       (p->luma_radial_enable[l] ? OPE_PP_WNR_RADIAL_EN(l) : 0) |
+		       (p->luma_weight_radial_enable[l] ? OPE_PP_WNR_WEIGHT_RADIAL_EN(l) : 0);
+		ope_write_pp(ope, OPE_PP_WNR_LAYER_CFG_0(OPE_PP_WNR_LUMA_BASE, l),
+			     FIELD_PREP(OPE_PP_WNR_WEIGHT, p->luma_weight[l]));
+		ope_write_pp(ope, OPE_PP_WNR_LAYER_CFG_1(OPE_PP_WNR_LUMA_BASE, l),
+			     FIELD_PREP(OPE_PP_WNR_THRESHOLD, p->luma_threshold[l]) |
+			     FIELD_PREP(OPE_PP_WNR_NOISE_INV, p->luma_noise_inv[l]));
+	}
+	ope_write_pp(ope, OPE_PP_WNR_MODULE_CFG(OPE_PP_WNR_LUMA_BASE), cfg);
+	ope_prog_wnr_radial(ope, OPE_PP_WNR_LUMA_BASE, p->luma_strength_cf, p->luma_weight_cf,
+			    (u64)(w / 2) * (w / 2) + (u64)(h / 2) * (h / 2), p->radial_anchor);
+
+	/* Chroma, at half the resolution */
+	cfg = p->chroma_enable ? OPE_PP_WNR_MODULE_CFG_EN : 0;
+	for (unsigned int l = 0; l < CAMSS_WNR_CHROMA_LAYERS; l++) {
+		cfg |= (p->chroma_layer_enable[l] ? OPE_PP_WNR_LAYER_EN(l) : 0) |
+		       (p->chroma_radial_enable[l] ? OPE_PP_WNR_RADIAL_EN(l) : 0) |
+		       (p->chroma_weight_radial_enable[l] ? OPE_PP_WNR_WEIGHT_RADIAL_EN(l) : 0);
+		ope_write_pp(ope, OPE_PP_WNR_LAYER_CFG_0(OPE_PP_WNR_CHROMA_BASE, l),
+			     FIELD_PREP(OPE_PP_WNR_WEIGHT, p->chroma_weight[l]) |
+			     (p->chroma_flag[l] ? OPE_PP_WNR_FLAG : 0));
+		ope_write_pp(ope, OPE_PP_WNR_LAYER_CFG_1(OPE_PP_WNR_CHROMA_BASE, l),
+			     FIELD_PREP(OPE_PP_WNR_THRESHOLD, p->chroma_threshold[0][l]) |
+			     FIELD_PREP(OPE_PP_WNR_NOISE_INV, p->chroma_noise_inv[0][l]));
+		ope_write_pp(ope, OPE_PP_WNR_LAYER_CFG_2(OPE_PP_WNR_CHROMA_BASE, l),
+			     FIELD_PREP(OPE_PP_WNR_THRESHOLD, p->chroma_threshold[1][l]) |
+			     FIELD_PREP(OPE_PP_WNR_NOISE_INV, p->chroma_noise_inv[1][l]));
+	}
+	ope_write_pp(ope, OPE_PP_WNR_MODULE_CFG(OPE_PP_WNR_CHROMA_BASE), cfg);
+	ope_prog_wnr_radial(ope, OPE_PP_WNR_CHROMA_BASE, p->chroma_strength_cf, p->chroma_weight_cf,
+			    (u64)(w / 4) * (w / 4) + (u64)(h / 4) * (h / 4), p->radial_anchor);
+}
+
+static void ope_prog_wnr_stripe_plane(struct ope_dev *ope, u32 base, s32 x0,
+				      u32 w, u32 h)
+{
+	s32 bx = clamp_t(s32, x0 - (s32)(w / 2), -8192, 8191);
+	s32 by = clamp_t(s32, -(s32)(h / 2), -8192, 8191);
+	u64 r2max = (u64)(w / 2) * (w / 2) + (u64)(h / 2) * (h / 2);
+
+	ope_write_pp(ope, OPE_PP_WNR_RNR_INIT_CFG_0(base),
+		     FIELD_PREP(OPE_PP_WNR_RNR_BY, (u32)by) |
+		     FIELD_PREP(OPE_PP_WNR_RNR_BX, (u32)bx));
+	ope_write_pp(ope, OPE_PP_WNR_RNR_INIT_CFG_1(base),
+		     FIELD_PREP(OPE_PP_WNR_RNR_R_SQUARE_INIT,
+				min_t(u64, (s64)bx * bx + (s64)by * by, 0xfffffff)));
+	ope_write_pp(ope, OPE_PP_WNR_RNR_INIT_CFG_2(base),
+		     FIELD_PREP(OPE_PP_WNR_RNR_R_SQUARE_SHIFT, ope_wnr_r2_shift(r2max)) |
+		     FIELD_PREP(OPE_PP_WNR_RNR_R_SQUARE_SCALE, 0x40));
+}
+
+static void ope_prog_wnr_stripe(struct ope_ctx *ctx, const struct ope_stripe *stripe)
+{
+	if (ctx->config.wnr.header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE)
+		return;
+
+	ope_prog_wnr_stripe_plane(ctx->ope, OPE_PP_WNR_LUMA_BASE, stripe->src.x,
+				  ctx->bpcabf_width, ctx->bpcabf_height);
+	ope_prog_wnr_stripe_plane(ctx->ope, OPE_PP_WNR_CHROMA_BASE, stripe->src.x / 2,
+				  ctx->bpcabf_width / 2, ctx->bpcabf_height / 2);
+}
+
 static void ope_bpcabf_load_lut(struct ope_dev *ope, const u16 *lut, u8 bank)
 {
 	ope_write_pp(ope, OPE_PP_BPCABF_DMI_LUT_BANK_CFG, bank);
@@ -1486,6 +1670,7 @@ static void ope_prog_stripe(struct ope_ctx *ctx, struct ope_stripe *stripe)
 
 	ope_prog_crop_rnd_clamp(ope, stripe);
 	ope_prog_bpcabf_stripe(ctx, stripe);
+	ope_prog_wnr_stripe(ctx, stripe);
 }
 
 static void ope_params_apply_wb(void *priv, const union camss_isp_params_block *block)
@@ -1526,6 +1711,13 @@ static void ope_params_apply_gamma(void *priv, const union camss_isp_params_bloc
 	camss_isp_params_copy_block(&ctx->config.gamma, block, sizeof(ctx->config.gamma));
 }
 
+static void ope_params_apply_wnr(void *priv, const union camss_isp_params_block *block)
+{
+	struct ope_ctx *ctx = priv;
+
+	camss_isp_params_copy_block(&ctx->config.wnr, block, sizeof(ctx->config.wnr));
+}
+
 static void ope_params_apply_bpcabf(void *priv, const union camss_isp_params_block *block)
 {
 	struct ope_ctx *ctx = priv;
@@ -1539,6 +1731,7 @@ static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_COLOR_CORRECT] = { sizeof(struct camss_params_color_correct) },
 	[CAMSS_PARAMS_GAMMA]         = { sizeof(struct camss_params_gamma) },
 	[CAMSS_PARAMS_BPCABF]        = { sizeof(struct camss_params_bpcabf) },
+	[CAMSS_PARAMS_WNR]           = { sizeof(struct camss_params_wnr) },
 };
 
 static const camss_isp_params_handler_fn ope_params_handlers[] = {
@@ -1547,6 +1740,7 @@ static const camss_isp_params_handler_fn ope_params_handlers[] = {
 	[CAMSS_PARAMS_COLOR_CORRECT] = ope_params_apply_color_correct,
 	[CAMSS_PARAMS_GAMMA]         = ope_params_apply_gamma,
 	[CAMSS_PARAMS_BPCABF]        = ope_params_apply_bpcabf,
+	[CAMSS_PARAMS_WNR]           = ope_params_apply_wnr,
 };
 
 static struct vb2_v4l2_buffer *ope_queue_remove(struct ope_ctx *ctx,
@@ -1657,6 +1851,11 @@ static const struct ope_config ope_default_config = {
 	},
 	.bpcabf = {
 		.header.type = CAMSS_PARAMS_BPCABF,
+		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
+				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
+	},
+	.wnr = {
+		.header.type = CAMSS_PARAMS_WNR,
 		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
 				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
 	},
@@ -1797,6 +1996,7 @@ static void ope_run_job(struct ope_ctx *ctx, bool ctx_changed)
 	}
 
 	ope_prog_bpcabf(ctx, ctx_changed);
+	ope_prog_wnr(ctx, ctx_changed);
 	ope_prog_wb(ctx, ctx_changed);
 	ope_prog_bayer2rgb(ctx, ctx_changed);
 	ope_prog_color_correct(ctx, ctx_changed);
