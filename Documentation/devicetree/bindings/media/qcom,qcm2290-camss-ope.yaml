@@ -21,7 +21,9 @@ properties:
   compatible:
     oneOf:
       - items:
-          - const: qcom,shikra-camss-ope
+          - enum:
+              - qcom,shikra-camss-ope
+              - qcom,sm6115-camss-ope
           - const: qcom,qcm2290-camss-ope
       - const: qcom,qcm2290-camss-ope
 
