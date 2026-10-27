@@ -33,12 +33,15 @@
  *	(CLC_CC 1.3), &struct camss_params_color_correct_v1_3
  * @CAMSS_PARAMS_GLUT_V1_5: per-channel gamma correction curves
  *	(CLC_GLUT 1.5), &struct camss_params_glut_v1_5
+ * @CAMSS_PARAMS_LSC_V3_5: lens shading correction of the TFE
+ *	(CLC_LENS_ROLL_OFF 3.5), &struct camss_params_lsc_v3_5
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN_V1_4 = 1,
 	CAMSS_PARAMS_CHROMA_ENHAN_V1_2 = 2,
 	CAMSS_PARAMS_COLOR_CORRECT_V1_3 = 3,
 	CAMSS_PARAMS_GLUT_V1_5 = 4,
+	CAMSS_PARAMS_LSC_V3_5 = 5,
 };
 
 /* Number of entries in each CLC_GLUT 1.5 channel curve. */
@@ -216,6 +219,44 @@ struct camss_params_glut_v1_5 {
 	__u16 blut[CAMSS_GLUT_SIZE_V1_5];
 	__u16 rlut[CAMSS_GLUT_SIZE_V1_5];
 } __attribute__((aligned(8)));
+
+/* Lens shading mesh: nodes per row and per column */
+#define CAMSS_LSC_MESH_WIDTH_V3_5	17
+#define CAMSS_LSC_MESH_HEIGHT_V3_5	13
+#define CAMSS_LSC_MESH_SIZE_V3_5	(CAMSS_LSC_MESH_WIDTH_V3_5 * CAMSS_LSC_MESH_HEIGHT_V3_5)
+
+/**
+ * struct camss_params_lsc_v3_5 - lens shading correction
+ *
+ * Implements the CLC_LENS_ROLL_OFF module of the TFE, in the Bayer domain
+ * before the output to memory. Each pixel is multiplied by a gain
+ * interpolated from a mesh of 17x13 nodes per Bayer channel: the mesh spans
+ * the whole image entering the TFE, nodes on its edges and corners. The
+ * driver computes the geometry of the interpolation from the size of the
+ * image.
+ *
+ * The channels are positional: @gain[0] applies to the top-left pixel of each
+ * 2x2 Bayer cell, @gain[1] to the top-right, @gain[2] to the bottom-left and
+ * @gain[3] to the bottom-right one. For a GRBG sensor that is Gr, R, B, Gb.
+ *
+ * The black level is subtracted before applying the gain and added back
+ * after it, so that it isn't amplified.
+ *
+ * @header:      block header; @header.type = CAMSS_PARAMS_LSC_V3_5
+ * @black_level: black level, normalised to full input scale (65535 = 1.0)
+ * @_pad:        padding for 64-bit alignment, must be zero
+ * @gain:        mesh gains per channel, row by row (13uQ10, 1024 = 1.0,
+ *               up to 7.999)
+ */
+struct camss_params_lsc_v3_5 {
+	struct v4l2_isp_block_header header;
+	__u16 black_level;
+	__u16 _pad[3];
+	__u16 gain[4][CAMSS_LSC_MESH_SIZE_V3_5];
+} __attribute__((aligned(8)));
+
+#define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
+	sizeof(struct camss_params_lsc_v3_5)
 
 #define CAMSS_PARAMS_OPE_MAX_PAYLOAD			\
 	(sizeof(struct camss_params_wb_gain_v1_4)	+\
