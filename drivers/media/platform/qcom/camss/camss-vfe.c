@@ -2163,6 +2163,15 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		}
 	}
 
+	if (vfe->res->hw_ops->register_params) {
+		ret = vfe->res->hw_ops->register_params(vfe, v4l2_dev);
+		if (ret < 0) {
+			dev_err(dev, "Failed to register ISP parameters node: %d\n", ret);
+			i = vfe->res->line_num;
+			goto error_init;
+		}
+	}
+
 	return 0;
 
 error_link:
@@ -2197,6 +2206,9 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 
 	mutex_destroy(&vfe->power_lock);
 	mutex_destroy(&vfe->stream_lock);
+
+	if (vfe->res->hw_ops->unregister_params)
+		vfe->res->hw_ops->unregister_params(vfe);
 
 	for (i = 0; i < vfe->res->line_num; i++) {
 		struct v4l2_subdev *sd = &vfe->line[i].subdev;

@@ -23,6 +23,7 @@ qcom-camss-objs += \
 		camss-vfe-4-8.o \
 		camss-vfe-17x.o \
 		camss-vfe-340.o \
+		camss-vfe-340-params.o \
 		camss-vfe-480.o \
 		camss-vfe-680.o \
 		camss-vfe-gen1.o \

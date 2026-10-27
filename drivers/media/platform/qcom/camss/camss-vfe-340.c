@@ -198,8 +198,11 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		writel_relaxed(TFE_BUS_IRQ_CMD_CLEAR, vfe->base + TFE_BUS_IRQ_CMD);
 
 		for (i = 0; i < TFE_IFACE_NUM; i++) {
-			if (bus_status & TFE_BUS_IRQ_MASK_RUP_DONE(i))
+			if (bus_status & TFE_BUS_IRQ_MASK_RUP_DONE(i)) {
 				vfe->res->hw_ops->reg_update_clear(vfe, __iface_to_line(i));
+				if (i == TFE_IFACE_PIX)
+					vfe_340_params_reg_update_done(vfe);
+			}
 		}
 
 		for (i = 0; i < TFE_SUBGROUP_NUM; i++) {
@@ -309,6 +312,9 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 			       vfe->base + TFE_BUS_PACKER_CFG(client));
 
 		cfg |= TFE_BUS_CLIENT_CFG_AUTORECOVER;
+
+		/* ISP parameters of the pixel path */
+		vfe_340_params_start(vfe);
 	} else { /* RDI - Frame based */
 		writel_relaxed(TFE_BUS_IMAGE_CFG_0_DEFAULT,
 			       vfe->base + TFE_BUS_IMAGE_CFG_0(client));
@@ -376,6 +382,8 @@ const struct vfe_hw_ops vfe_ops_340 = {
 	.vfe_enable = vfe_enable_v2,
 	.vfe_halt = vfe_halt,
 	.vfe_wm_start = vfe_wm_start,
+	.register_params = vfe_340_params_register,
+	.unregister_params = vfe_340_params_unregister,
 	.vfe_wm_stop = vfe_wm_stop,
 	.vfe_buf_done = vfe_buf_done,
 	.vfe_wm_update = vfe_wm_update,
