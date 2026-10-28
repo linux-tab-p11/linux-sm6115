@@ -132,9 +132,9 @@ static enum tfe_iface tfe_line_iface_map[VFE_LINE_NUM_MAX] = {
 static enum vfe_line_id tfe_subgroup_line_map[TFE_SUBGROUP_NUM] = {
 	[TFE_SUBGROUP_BAYER] = VFE_LINE_PIX,
 	[TFE_SUBGROUP_IDEAL_RAW] = VFE_LINE_PIX,
-	[TFE_SUBGROUP_HDR] = VFE_LINE_PIX,
-	[TFE_SUBGROUP_BG] = VFE_LINE_PIX,
-	[TFE_SUBGROUP_BAF] = VFE_LINE_PIX,
+	[TFE_SUBGROUP_HDR] = VFE_LINE_NONE,	/* statistics */
+	[TFE_SUBGROUP_BG] = VFE_LINE_NONE,
+	[TFE_SUBGROUP_BAF] = VFE_LINE_NONE,
 	[TFE_SUBGROUP_RDI0] = VFE_LINE_RDI0,
 	[TFE_SUBGROUP_RDI1] = VFE_LINE_RDI1,
 	[TFE_SUBGROUP_RDI2] = VFE_LINE_RDI2,
@@ -206,9 +206,13 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		}
 
 		for (i = 0; i < TFE_SUBGROUP_NUM; i++) {
-			if (bus_status & TFE_BUS_IRQ_MASK_BUF_DONE(i))
+			if ((bus_status & TFE_BUS_IRQ_MASK_BUF_DONE(i)) &&
+			    __subgroup_to_line(i) != VFE_LINE_NONE)
 				vfe_buf_done(vfe, __subgroup_to_line(i));
 		}
+
+		vfe_340_stats_frame_done(vfe, FIELD_GET(TFE_BUS_IRQ_MASK_BUF_DONE_MASK,
+							bus_status));
 
 		if (bus_status & TFE_BUS_IRQ_MASK_0_CONS_VIOL)
 			dev_err_ratelimited(vfe->camss->dev, "VFE%u: Bad config violation",
@@ -313,8 +317,9 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 
 		cfg |= TFE_BUS_CLIENT_CFG_AUTORECOVER;
 
-		/* ISP parameters of the pixel path */
+		/* ISP parameters and statistics of the pixel path */
 		vfe_340_params_start(vfe);
+		vfe_340_stats_start(vfe);
 	} else { /* RDI - Frame based */
 		writel_relaxed(TFE_BUS_IMAGE_CFG_0_DEFAULT,
 			       vfe->base + TFE_BUS_IMAGE_CFG_0(client));
@@ -346,6 +351,8 @@ static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
 	u8 client = tfe_wm_client_map[wm];
 
 	writel(0, vfe->base + TFE_BUS_CLIENT_CFG(client));
+	if (client == TFE_CLI_BAYER)
+		vfe_340_stats_stop(vfe);
 
 	dev_dbg(vfe->camss->dev, "VFE%u: Stopped client %u\n", vfe->id, client);
 }
@@ -358,6 +365,27 @@ static const struct camss_video_ops vfe_video_ops_520 = {
 static void vfe_subdev_init(struct device *dev, struct vfe_device *vfe)
 {
 	vfe->video_ops = vfe_video_ops_520;
+}
+
+static int vfe_register_nodes(struct vfe_device *vfe, struct v4l2_device *v4l2_dev)
+{
+	int ret;
+
+	ret = vfe_340_params_register(vfe, v4l2_dev);
+	if (ret)
+		return ret;
+
+	ret = vfe_340_stats_register(vfe, v4l2_dev);
+	if (ret)
+		vfe_340_params_unregister(vfe);
+
+	return ret;
+}
+
+static void vfe_unregister_nodes(struct vfe_device *vfe)
+{
+	vfe_340_stats_unregister(vfe);
+	vfe_340_params_unregister(vfe);
 }
 
 static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
@@ -382,8 +410,8 @@ const struct vfe_hw_ops vfe_ops_340 = {
 	.vfe_enable = vfe_enable_v2,
 	.vfe_halt = vfe_halt,
 	.vfe_wm_start = vfe_wm_start,
-	.register_params = vfe_340_params_register,
-	.unregister_params = vfe_340_params_unregister,
+	.register_params = vfe_register_nodes,
+	.unregister_params = vfe_unregister_nodes,
 	.vfe_wm_stop = vfe_wm_stop,
 	.vfe_buf_done = vfe_buf_done,
 	.vfe_wm_update = vfe_wm_update,
