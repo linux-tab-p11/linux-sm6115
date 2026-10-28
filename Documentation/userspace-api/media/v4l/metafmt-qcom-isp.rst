@@ -145,3 +145,21 @@ Qualcomm CAMSS ISP uAPI data types
 ==================================
 
 .. kernel-doc:: include/uapi/linux/qcom-camss-config.h
+
+.. _v4l2-meta-fmt-qcom-isp-stats:
+
+*************************************
+V4L2_META_FMT_QCOM_ISP_STATS ('QCIS')
+*************************************
+
+Statistics
+==========
+
+The ``V4L2_META_FMT_QCOM_ISP_STATS`` format carries the statistics that the
+Thin Front End (TFE) of the Qualcomm Camera Subsystem computes on each frame
+of its pixel path. Each TFE has a ``msm_vfeN_stats`` metadata capture video
+node; a buffer holds a :c:type:`camss_stats_tfe`: a histogram of the Bayer
+pixels and two grids of 16x16 regions with the pixel sums and counts of each
+Bayer channel, for the exposure and for the white balance. The sequence
+number of a buffer matches the frame it describes; the flags of the first
+buffer after the stream starts are zero, its statistics not being valid.
