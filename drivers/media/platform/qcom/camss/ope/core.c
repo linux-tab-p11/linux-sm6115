@@ -515,7 +515,7 @@ struct ope_fmt_state {
 #define OPE_STRIPE_MAX_H	8192
 #define OPE_STRIPE_MIN_W	16
 #define OPE_STRIPE_MIN_H	OPE_STRIPE_MIN_W
-#define OPE_MAX_STRIPE		16
+#define OPE_MAX_STRIPE		32
 /*
  * Pixels read beyond each side of a stripe, and cropped from its output:
  * the filters of the pipeline need the neighbourhood of the pixels at the
@@ -527,7 +527,8 @@ struct ope_fmt_state {
 #define OPE_ALIGN_W		1
 #define OPE_MIN_W		24
 #define OPE_MIN_H		16
-#define OPE_MAX_W		(OPE_STRIPE_MAX_W * OPE_MAX_STRIPE)
+/* Each stripe covers its width less the overlap on both sides */
+#define OPE_MAX_W		((OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP) * OPE_MAX_STRIPE)
 #define OPE_MAX_H		OPE_STRIPE_MAX_H
 #define OPE_MAX_STRIDE		0xffff
 #define OPE_RESET_TIMEOUT_MS	100
@@ -982,6 +983,8 @@ static unsigned int ope_split_stripes(unsigned int src_width, unsigned int align
 
 	/* Room for the overlap on both sides of the stripes */
 	nstripes = DIV_ROUND_UP(src_width, OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP);
+	if (nstripes > OPE_MAX_STRIPE)
+		return 0;
 	w = ALIGN(DIV_ROUND_UP(src_width, nstripes), max(8u, 1u << align));
 
 	v4l_bound_align_image(&w, OPE_STRIPE_MIN_W, OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP, 3,
