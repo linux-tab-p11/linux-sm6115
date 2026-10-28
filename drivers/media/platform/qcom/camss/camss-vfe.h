@@ -173,6 +173,7 @@ struct vfe_device {
 	struct device *genpd;
 	struct device_link *genpd_link;
 	void *params;
+	void *stats;
 };
 
 struct camss_subdev_resources;
@@ -255,6 +256,11 @@ int vfe_340_params_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev
 void vfe_340_params_unregister(struct vfe_device *vfe);
 void vfe_340_params_start(struct vfe_device *vfe);
 void vfe_340_params_reg_update_done(struct vfe_device *vfe);
+int vfe_340_stats_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev);
+void vfe_340_stats_unregister(struct vfe_device *vfe);
+void vfe_340_stats_start(struct vfe_device *vfe);
+void vfe_340_stats_stop(struct vfe_device *vfe);
+void vfe_340_stats_frame_done(struct vfe_device *vfe, u32 groups);
 extern const struct vfe_hw_ops vfe_ops_480;
 extern const struct vfe_hw_ops vfe_ops_680;
 extern const struct vfe_hw_ops vfe_ops_gen3;
