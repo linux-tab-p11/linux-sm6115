@@ -32,6 +32,7 @@
  * @CAMSS_PARAMS_WNR: wavelet noise reduction (CLC_WNR), &struct camss_params_wnr
  * @CAMSS_PARAMS_ASF: adaptive spatial filter, the sharpening (CLC_ASF),
  *	&struct camss_params_asf
+ * @CAMSS_PARAMS_GTM: global tone mapping (CLC_GTM), &struct camss_params_gtm
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN = 1,
@@ -42,6 +43,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_BPCABF = 6,
 	CAMSS_PARAMS_WNR = 7,
 	CAMSS_PARAMS_ASF = 8,
+	CAMSS_PARAMS_GTM = 9,
 };
 
 /* Number of entries in each gamma channel LUT. */
@@ -493,6 +495,29 @@ struct camss_params_asf {
 	__u8 lut[CAMSS_ASF_LUTS][CAMSS_ASF_LUT_SIZE];
 } __attribute__((aligned(8)));
 
+/* Knots of the global tone mapping curve */
+#define CAMSS_GTM_KNOTS			65
+
+/**
+ * struct camss_params_gtm - Global tone mapping
+ *
+ * Implements the CLC_GTM module of the OPE: each linear RGB pixel is scaled
+ * by a gain that depends on its level, 0 to 4095. The curve goes through
+ * gains at 65 knots, interpolated linearly between them; the knots are, in
+ * levels: 0 to 256 by 8, then 268, 288, 304, 328, 352, 380, 412, 448, 488,
+ * 536, 596, 664, 744, 828, 928, 1032, 1152, 1276, 1412, 1560, 1716, 1880,
+ * 2056, 2244, 2440, 2648, 2864, 3088, 3328, 3572, 3828 and 4096.
+ *
+ * @header: block header; @header.type = CAMSS_PARAMS_GTM
+ * @gain:   gains at the knots (Q10, 1024 = 1.0)
+ * @_pad:   padding, must be zero
+ */
+struct camss_params_gtm {
+	struct v4l2_isp_block_header header;
+	__u16 gain[CAMSS_GTM_KNOTS];
+	__u16 _pad[3];
+} __attribute__((aligned(8)));
+
 /* Statistics of the TFE (V4L2_META_FMT_QCOM_ISP_STATS) */
 #define CAMSS_STATS_BG_GRID_WIDTH	16
 #define CAMSS_STATS_BG_GRID_HEIGHT	16
@@ -561,6 +586,7 @@ struct camss_stats_tfe {
 	 sizeof(struct camss_params_gamma)	+\
 	 sizeof(struct camss_params_bpcabf)	+\
 	 sizeof(struct camss_params_wnr)	+\
-	 sizeof(struct camss_params_asf))
+	 sizeof(struct camss_params_asf)	+\
+	 sizeof(struct camss_params_gtm))
 
 #endif /* _UAPI_LINUX_QCOM_CAMSS_CONFIG_H */
