@@ -53,6 +53,82 @@
 #define		TFE_BG_THRESHOLD_MAX		0x00ff00ff
 
 /* Write engines of the statistics */
+/*
+ * Focus statistics (BF26). The FIR, coring and shifts are the default
+ * configuration of the stock camera stack (TFENode::HardcodeSettingsBAFStats
+ * packed by TFEBFStats26Titan5x), the rest differs from it:
+ * - the luma conversion weighs the Bayer channels with signed 12 bit Q11
+ *   coefficients: the stock default (0, -0.01, 0) leaves a luma of rounding
+ *   noise, R / 4 + G / 2 + B / 4 instead;
+ * - the IIR filters add their feedback terms (y = b0 x + b1 x1 + b2 x2 +
+ *   a1 y1 + a2 y2, Q14): the stock default diverges, and its pass band is
+ *   too low to follow the focus. Band-pass filters at pi / 4 (r = 0.7,
+ *   horizontal, after the FIR low-pass) and pi / 3 (r = 0.6, vertical)
+ *   instead, unity gain at the centre.
+ * The vertical filter breaks (outputs about 40 times the luma) on grids
+ * wider than about 1024 pixels.
+ */
+#define TFE_BAF_MODULE_CFG		0x2060
+#define		TFE_BAF_MODULE_CFG_EN		BIT(0)
+#define TFE_BAF_ROI_X_CFG		0x20f0
+#define TFE_BAF_ROI_WIDTH_CFG		0x20f4
+#define TFE_BAF_ROI_Y_CFG		0x20f8
+#define TFE_BAF_ROI_HEIGHT_CFG		0x20fc
+#define		TFE_BAF_ROI_START		GENMASK(12, 0)
+#define		TFE_BAF_ROI_REGIONS		GENMASK(18, 16)
+#define		TFE_BAF_ROI_SIZE		GENMASK(9, 0)
+#define TFE_BAF_ACTIVE_START		0x210c
+#define TFE_BAF_ACTIVE_END		0x2110
+#define		TFE_BAF_ACTIVE_X		GENMASK(12, 0)
+#define		TFE_BAF_ACTIVE_Y		GENMASK(29, 16)
+/* Margins of the filters around the grid */
+#define TFE_BAF_MARGIN_X		24
+#define TFE_BAF_MARGIN_Y		8
+#define TFE_BAF_MAX_GRID_WIDTH		1024
+
+static const struct {
+	u16 reg;
+	u32 val;
+} tfe_baf_defaults[] = {
+	{ 0x2058, 0 },			/* LUT banks */
+	{ 0x205c, 0 },
+	{ 0x2064, 0x04000200 },		/* luma conversion: R 0.25, G 0.5 */
+	{ 0x2068, 0x00000200 },		/* B 0.25 */
+	{ 0x206c, 0x013f3e3f },		/* H FIR: -1 -2 -1 1 5 8 10 8 5 1 -1 -2 -1 */
+	{ 0x2070, 0x080a0805 },
+	{ 0x2074, 0x3e3f0105 },
+	{ 0x2078, 0x3f000000 },
+	{ 0x207c, 0x00001092 },		/* H IIR: b0 0.2589, b1 0 */
+	{ 0x2080, 0x0000ef6e },		/* b2 -0.2589 */
+	{ 0x2084, 0xe0a43f5b },		/* a1 0.9899, a2 -0.49 */
+	{ 0x2090, 0x000014b1 },		/* V IIR: b0 0.3233, b1 0 */
+	{ 0x2094, 0x0000eb4f },		/* b2 -0.3233 */
+	{ 0x2098, 0xe8f62666 },		/* a1 0.6, a2 -0.36 */
+	{ 0x20a8, 0x0000000d },		/* output shifts: H -3, V 0 */
+	{ 0x20ac, 0x00010000 },		/* H coring */
+	{ 0x20b0, 0x10410400 },
+	{ 0x20b4, 0x10410410 },
+	{ 0x20b8, 0x10410410 },
+	{ 0x20bc, 0x00000410 },
+	{ 0x20c0, 0x00010000 },		/* V coring */
+	{ 0x20c4, 0x10410400 },
+	{ 0x20c8, 0x10410410 },
+	{ 0x20cc, 0x10410410 },
+	{ 0x20d0, 0x00000410 },
+	{ 0x20d4, 0x00000010 },		/* coring gains */
+	{ 0x20d8, 0x00000010 },
+	{ 0x20dc, 0 },
+	{ 0x20e0, 0 },
+	{ 0x20e4, 0 },
+	{ 0x20e8, 0 },
+	{ 0x20ec, 0 },
+	{ 0x2100, 0 },
+	{ 0x2104, 0 },
+	{ 0x2108, 0 },
+};
+/* Luma conversion, FIR and IIR filters on */
+#define TFE_BAF_MODULE_CFG_DEFAULT	0x00231100
+
 #define BUS_REG(a)			(0xa00 + (a))
 #define TFE_BUS_CLIENT_CFG(c)		BUS_REG(0x200 + (c) * 0x100)
 #define		TFE_BUS_CLIENT_CFG_EN		BIT(0)
@@ -72,11 +148,14 @@
 #define TFE_CLI_STATS_BHIST		3
 #define TFE_CLI_STATS_AWB_BG		4
 #define TFE_CLI_STATS_AEC_BG		5
+#define TFE_CLI_STATS_BAF		6
 
 /* Write engine groups that end a frame of statistics */
 #define TFE_STATS_GROUP_HDR		BIT(2)	/* BHist */
 #define TFE_STATS_GROUP_BG		BIT(3)	/* AEC BG, AWB BG */
-#define TFE_STATS_GROUPS		(TFE_STATS_GROUP_HDR | TFE_STATS_GROUP_BG)
+#define TFE_STATS_GROUP_BAF		BIT(4)
+#define TFE_STATS_GROUPS		(TFE_STATS_GROUP_HDR | TFE_STATS_GROUP_BG | \
+					 TFE_STATS_GROUP_BAF)
 
 #define TFE_STATS_BUF_SIZE		sizeof(struct camss_stats_tfe)
 
@@ -84,6 +163,7 @@
 static_assert(offsetof(struct camss_stats_tfe, bhist) % 4096 == 0);
 static_assert(offsetof(struct camss_stats_tfe, aec_bg) % 4096 == 0);
 static_assert(offsetof(struct camss_stats_tfe, awb_bg) % 4096 == 0);
+static_assert(offsetof(struct camss_stats_tfe, baf) % 4096 == 0);
 
 struct tfe_stats_buffer {
 	struct vb2_v4l2_buffer vb;
@@ -107,6 +187,7 @@ struct tfe_stats {
 
 	/* Geometry of the grids */
 	u16 bg_x, bg_y, bg_width, bg_height;
+	u16 baf_x, baf_y, baf_width, baf_height;
 
 	/* Where the statistics go without a buffer */
 	void *scratch;
@@ -142,6 +223,8 @@ static void tfe_stats_set_addr(struct vfe_device *vfe, dma_addr_t addr)
 		       vfe->base + TFE_BUS_IMAGE_ADDR(TFE_CLI_STATS_AEC_BG));
 	writel_relaxed(addr + offsetof(struct camss_stats_tfe, awb_bg),
 		       vfe->base + TFE_BUS_IMAGE_ADDR(TFE_CLI_STATS_AWB_BG));
+	writel_relaxed(addr + offsetof(struct camss_stats_tfe, baf),
+		       vfe->base + TFE_BUS_IMAGE_ADDR(TFE_CLI_STATS_BAF));
 }
 
 static struct tfe_stats_buffer *tfe_stats_take(struct tfe_stats *stats)
@@ -182,6 +265,38 @@ static void tfe_stats_bg_program(struct vfe_device *vfe, u32 base, struct tfe_st
 	writel_relaxed(TFE_BG_MODULE_CFG_EN, vfe->base + TFE_BG_MODULE_CFG(base));
 }
 
+static void tfe_stats_baf_program(struct vfe_device *vfe, struct tfe_stats *stats)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(tfe_baf_defaults); i++)
+		writel_relaxed(tfe_baf_defaults[i].val, vfe->base + tfe_baf_defaults[i].reg);
+
+	writel_relaxed(FIELD_PREP(TFE_BAF_ROI_START, stats->baf_x) |
+		       FIELD_PREP(TFE_BAF_ROI_REGIONS, CAMSS_STATS_BAF_GRID_WIDTH - 1),
+		       vfe->base + TFE_BAF_ROI_X_CFG);
+	writel_relaxed(FIELD_PREP(TFE_BAF_ROI_SIZE, stats->baf_width - 1),
+		       vfe->base + TFE_BAF_ROI_WIDTH_CFG);
+	writel_relaxed(FIELD_PREP(TFE_BAF_ROI_START, stats->baf_y) |
+		       FIELD_PREP(TFE_BAF_ROI_REGIONS, CAMSS_STATS_BAF_GRID_HEIGHT - 1),
+		       vfe->base + TFE_BAF_ROI_Y_CFG);
+	writel_relaxed(FIELD_PREP(TFE_BAF_ROI_SIZE, stats->baf_height - 1),
+		       vfe->base + TFE_BAF_ROI_HEIGHT_CFG);
+
+	/* The filters run over the grid and its margins */
+	writel_relaxed(FIELD_PREP(TFE_BAF_ACTIVE_X, stats->baf_x - TFE_BAF_MARGIN_X) |
+		       FIELD_PREP(TFE_BAF_ACTIVE_Y, stats->baf_y - TFE_BAF_MARGIN_Y),
+		       vfe->base + TFE_BAF_ACTIVE_START);
+	writel_relaxed(FIELD_PREP(TFE_BAF_ACTIVE_X, stats->baf_x + TFE_BAF_MARGIN_X - 1 +
+				  stats->baf_width * CAMSS_STATS_BAF_GRID_WIDTH) |
+		       FIELD_PREP(TFE_BAF_ACTIVE_Y, stats->baf_y + TFE_BAF_MARGIN_Y - 1 +
+				  stats->baf_height * CAMSS_STATS_BAF_GRID_HEIGHT),
+		       vfe->base + TFE_BAF_ACTIVE_END);
+
+	writel_relaxed(TFE_BAF_MODULE_CFG_DEFAULT | TFE_BAF_MODULE_CFG_EN,
+		       vfe->base + TFE_BAF_MODULE_CFG);
+}
+
 /**
  * vfe_340_stats_start - Start the statistics with the pixel path
  * @vfe: VFE device
@@ -206,6 +321,18 @@ void vfe_340_stats_start(struct vfe_device *vfe)
 	tfe_stats_bg_program(vfe, TFE_AEC_BG_BASE, stats);
 	tfe_stats_bg_program(vfe, TFE_AWB_BG_BASE, stats);
 
+	/* Focus grid over the centre half, regions of even sizes */
+	stats->baf_width = clamp_t(unsigned int,
+				   (min(w / 2, TFE_BAF_MAX_GRID_WIDTH) /
+				    CAMSS_STATS_BAF_GRID_WIDTH) & ~1U, 8, 1024);
+	stats->baf_height = clamp_t(unsigned int, (h / (2 * CAMSS_STATS_BAF_GRID_HEIGHT)) & ~1U,
+				    8, 512);
+	stats->baf_x = max_t(unsigned int, 2 * TFE_BAF_MARGIN_X,
+			     ((w - stats->baf_width * CAMSS_STATS_BAF_GRID_WIDTH) / 2) & ~1U);
+	stats->baf_y = max_t(unsigned int, 2 * TFE_BAF_MARGIN_Y,
+			     ((h - stats->baf_height * CAMSS_STATS_BAF_GRID_HEIGHT) / 2) & ~1U);
+	tfe_stats_baf_program(vfe, stats);
+
 	writel_relaxed(0, vfe->base + TFE_BHIST_ROI_CFG_0);
 	writel_relaxed(FIELD_PREP(TFE_BHIST_ROI_HALF_WIDTH, w / 2 - 1) |
 		       FIELD_PREP(TFE_BHIST_ROI_HALF_HEIGHT, h / 2 - 1),
@@ -224,6 +351,8 @@ void vfe_340_stats_start(struct vfe_device *vfe)
 			       sizeof_field(struct camss_stats_tfe, aec_bg));
 	tfe_stats_client_start(vfe, TFE_CLI_STATS_AWB_BG,
 			       sizeof_field(struct camss_stats_tfe, awb_bg));
+	tfe_stats_client_start(vfe, TFE_CLI_STATS_BAF,
+			       sizeof_field(struct camss_stats_tfe, baf));
 }
 
 static void tfe_stats_return(struct tfe_stats_buffer *buf, enum vb2_buffer_state state)
@@ -248,6 +377,8 @@ void vfe_340_stats_stop(struct vfe_device *vfe)
 	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_BHIST));
 	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_AEC_BG));
 	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_AWB_BG));
+	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_BAF));
+	writel_relaxed(0, vfe->base + TFE_BAF_MODULE_CFG);
 	writel_relaxed(0, vfe->base + TFE_BHIST_MODULE_CFG);
 	writel_relaxed(0, vfe->base + TFE_BG_MODULE_CFG(TFE_AEC_BG_BASE));
 	writel(0, vfe->base + TFE_BG_MODULE_CFG(TFE_AWB_BG_BASE));
@@ -295,12 +426,16 @@ void vfe_340_stats_frame_done(struct vfe_device *vfe, u32 groups)
 		data = vb2_plane_vaddr(&done->vb.vb2_buf, 0);
 		/* The first frame starts before the modules take their settings */
 		data->flags = stats->sequence ? CAMSS_STATS_FL_BHIST | CAMSS_STATS_FL_AEC_BG |
-						CAMSS_STATS_FL_AWB_BG : 0;
+						CAMSS_STATS_FL_AWB_BG | CAMSS_STATS_FL_BAF : 0;
 		data->sequence = stats->sequence;
 		data->bg_x = stats->bg_x;
 		data->bg_y = stats->bg_y;
 		data->bg_region_width = stats->bg_width;
 		data->bg_region_height = stats->bg_height;
+		data->baf_x = stats->baf_x;
+		data->baf_y = stats->baf_y;
+		data->baf_region_width = stats->baf_width;
+		data->baf_region_height = stats->baf_height;
 		done->vb.sequence = stats->sequence;
 		done->vb.vb2_buf.timestamp = ktime_get_ns();
 		vb2_set_plane_payload(&done->vb.vb2_buf, 0, TFE_STATS_BUF_SIZE);
