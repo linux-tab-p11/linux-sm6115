@@ -493,6 +493,64 @@ struct camss_params_asf {
 	__u8 lut[CAMSS_ASF_LUTS][CAMSS_ASF_LUT_SIZE];
 } __attribute__((aligned(8)));
 
+/* Statistics of the TFE (V4L2_META_FMT_QCOM_ISP_STATS) */
+#define CAMSS_STATS_BG_GRID_WIDTH	16
+#define CAMSS_STATS_BG_GRID_HEIGHT	16
+#define CAMSS_STATS_BG_REGIONS		(CAMSS_STATS_BG_GRID_WIDTH * CAMSS_STATS_BG_GRID_HEIGHT)
+#define CAMSS_STATS_BHIST_BINS		1024
+
+#define CAMSS_STATS_FL_BHIST		(1U << 0)
+#define CAMSS_STATS_FL_AEC_BG		(1U << 1)
+#define CAMSS_STATS_FL_AWB_BG		(1U << 2)
+
+/**
+ * struct camss_stats_bg_region - Bayer grid region
+ *
+ * @sum:   sums of the pixels of the four Bayer channels, at 8 bits per pixel
+ *         and with the black level: green of the red lines, green of the
+ *         blue lines, red, blue
+ * @count: pixels of each channel in the sums
+ */
+struct camss_stats_bg_region {
+	__u32 sum[4];
+	__u16 count[4];
+};
+
+/**
+ * struct camss_stats_tfe - Statistics of a frame computed by the TFE
+ *
+ * The TFE writes the statistics of each frame of its pixel path: a
+ * histogram of the Bayer pixels, and two grids of 16x16 regions of the
+ * pixel sums of each Bayer channel (one for the exposure, one for the white
+ * balance) over the centre of the frame. The write engines align their
+ * addresses down to 4096 bytes: the sections start at multiples of it, and
+ * the header comes last.
+ *
+ * @bhist:           histogram of the Bayer pixels, 1024 bins
+ * @aec_bg:          grid of the exposure, row-major
+ * @awb_bg:          grid of the white balance, row-major
+ * @_pad0, @_pad1:   padding to the next 4096 bytes
+ * @flags:           valid sections, CAMSS_STATS_FL_*
+ * @sequence:        frame sequence number, as the buffers of the pixel path
+ * @bg_x, @bg_y:     top left corner of the grids, in pixels
+ * @bg_region_width, @bg_region_height: size of a region, in pixels
+ * @_reserved:       reserved, zero
+ */
+struct camss_stats_tfe {
+	__u32 bhist[CAMSS_STATS_BHIST_BINS];
+	struct camss_stats_bg_region aec_bg[CAMSS_STATS_BG_REGIONS];
+	__u8 _pad0[2048];
+	struct camss_stats_bg_region awb_bg[CAMSS_STATS_BG_REGIONS];
+	__u8 _pad1[2048];
+	__u32 flags;
+	__u32 sequence;
+	__u16 bg_x;
+	__u16 bg_y;
+	__u16 bg_region_width;
+	__u16 bg_region_height;
+	__u32 _reserved[12];
+};
+
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
 	sizeof(struct camss_params_lsc)
 
