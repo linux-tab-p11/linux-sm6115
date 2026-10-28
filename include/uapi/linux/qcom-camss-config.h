@@ -572,10 +572,14 @@ struct camss_params_ltm {
 #define CAMSS_STATS_BG_GRID_HEIGHT	16
 #define CAMSS_STATS_BG_REGIONS		(CAMSS_STATS_BG_GRID_WIDTH * CAMSS_STATS_BG_GRID_HEIGHT)
 #define CAMSS_STATS_BHIST_BINS		1024
+#define CAMSS_STATS_BAF_GRID_WIDTH	6
+#define CAMSS_STATS_BAF_GRID_HEIGHT	6
+#define CAMSS_STATS_BAF_REGIONS		(CAMSS_STATS_BAF_GRID_WIDTH * CAMSS_STATS_BAF_GRID_HEIGHT)
 
 #define CAMSS_STATS_FL_BHIST		(1U << 0)
 #define CAMSS_STATS_FL_AEC_BG		(1U << 1)
 #define CAMSS_STATS_FL_AWB_BG		(1U << 2)
+#define CAMSS_STATS_FL_BAF		(1U << 3)
 
 /**
  * struct camss_stats_bg_region - Bayer grid region
@@ -590,24 +594,53 @@ struct camss_stats_bg_region {
 	__u16 count[4];
 };
 
+/* Fields of the words of struct camss_stats_baf_region */
+#define CAMSS_STATS_BAF_SUM_MASK	((1ULL << 37) - 1)
+#define CAMSS_STATS_BAF_COUNT_SHIFT	39
+#define CAMSS_STATS_BAF_COUNT_MASK	((1ULL << 23) - 1)
+#define CAMSS_STATS_BAF_SHARP_MASK	((1ULL << 40) - 1)
+
+/**
+ * struct camss_stats_baf_region - Region of the focus statistics
+ *
+ * The TFE computes a luma of each 2x2 Bayer block, filters it with a
+ * horizontal band-pass filter (FIR and IIR) and a vertical one (IIR), and
+ * accumulates the absolute outputs over the region.
+ *
+ * @h: horizontal filter: [0] bits 36:0 sum of the luma, bits 61:39 number of
+ *     the blocks in the sum; [1] bits 39:0 sum of the filter outputs, the
+ *     sharpness
+ * @v: vertical filter, as @h
+ */
+struct camss_stats_baf_region {
+	__u64 h[2];
+	__u64 v[2];
+};
+
 /**
  * struct camss_stats_tfe - Statistics of a frame computed by the TFE
  *
  * The TFE writes the statistics of each frame of its pixel path: a
  * histogram of the Bayer pixels, and two grids of 16x16 regions of the
  * pixel sums of each Bayer channel (one for the exposure, one for the white
- * balance) over the centre of the frame. The write engines align their
+ * balance) over the centre of the frame, and a grid of focus statistics.
+ * The write engines align their
  * addresses down to 4096 bytes: the sections start at multiples of it, and
  * the header comes last.
  *
  * @bhist:           histogram of the Bayer pixels, 1024 bins
  * @aec_bg:          grid of the exposure, row-major
  * @awb_bg:          grid of the white balance, row-major
- * @_pad0, @_pad1:   padding to the next 4096 bytes
+ * @baf:             grid of 6x6 regions of the focus statistics over the
+ *                   centre half of the frame (at most 1024 pixels wide),
+ *                   row-major
+ * @_pad0, @_pad1, @_pad2: padding to the next 4096 bytes
  * @flags:           valid sections, CAMSS_STATS_FL_*
  * @sequence:        frame sequence number, as the buffers of the pixel path
  * @bg_x, @bg_y:     top left corner of the grids, in pixels
  * @bg_region_width, @bg_region_height: size of a region, in pixels
+ * @baf_x, @baf_y:   top left corner of the focus grid, in pixels
+ * @baf_region_width, @baf_region_height: size of a focus region, in pixels
  * @_reserved:       reserved, zero
  */
 struct camss_stats_tfe {
@@ -616,13 +649,19 @@ struct camss_stats_tfe {
 	__u8 _pad0[2048];
 	struct camss_stats_bg_region awb_bg[CAMSS_STATS_BG_REGIONS];
 	__u8 _pad1[2048];
+	struct camss_stats_baf_region baf[CAMSS_STATS_BAF_REGIONS];
+	__u8 _pad2[4096 - CAMSS_STATS_BAF_REGIONS * sizeof(struct camss_stats_baf_region)];
 	__u32 flags;
 	__u32 sequence;
 	__u16 bg_x;
 	__u16 bg_y;
 	__u16 bg_region_width;
 	__u16 bg_region_height;
-	__u32 _reserved[12];
+	__u16 baf_x;
+	__u16 baf_y;
+	__u16 baf_region_width;
+	__u16 baf_region_height;
+	__u32 _reserved[10];
 };
 
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
