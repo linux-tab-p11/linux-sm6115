@@ -45,6 +45,8 @@
  *	(CLC_GTM 1.2), &struct camss_params_gtm_v1_2
  * @CAMSS_PARAMS_LTM_V1_5: local tone mapping
  *	(CLC_LTM 1.5), &struct camss_params_ltm_v1_5
+ * @CAMSS_PARAMS_CSMCE_V1_1: chroma suppression and memory colour enhancement
+ *	(CLC_CSMCE 1.1), &struct camss_params_csmce_v1_1
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN_V1_4 = 1,
@@ -57,6 +59,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_ASF_V3_2 = 8,
 	CAMSS_PARAMS_GTM_V1_2 = 9,
 	CAMSS_PARAMS_LTM_V1_5 = 10,
+	CAMSS_PARAMS_CSMCE_V1_1 = 11,
 };
 
 /* Number of entries in each CLC_GLUT 1.5 channel curve. */
@@ -584,6 +587,26 @@ struct camss_params_ltm_v1_5 {
 	__u32 _pad1;
 } __attribute__((aligned(8)));
 
+/* Configuration registers of the chroma suppression and memory colours */
+#define CAMSS_CSMCE_REGS_V1_1		12
+
+/**
+ * struct camss_params_csmce_v1_1 - Chroma suppression and memory colour enhancement
+ *
+ * Implements the CSMCE11 module of the OPE: it lowers the chroma of the
+ * darkest and brightest pixels, and moves the hue and saturation of three
+ * memory colour ranges in the CbCr plane. The registers follow the
+ * enable register of the module, packed as by
+ * OPECSMCE11Titan5x::PackIQRegisterSetting.
+ *
+ * @header: block header; @header.type = CAMSS_PARAMS_CSMCE_V1_1
+ * @cfg:    configuration registers, from the second register of the module
+ */
+struct camss_params_csmce_v1_1 {
+	struct v4l2_isp_block_header header;
+	__u32 cfg[CAMSS_CSMCE_REGS_V1_1];
+} __attribute__((aligned(8)));
+
 /* Statistics of the TFE (V4L2_META_FMT_QCOM_ISP_STATS) */
 #define CAMSS_STATS_BG_GRID_WIDTH	16
 #define CAMSS_STATS_BG_GRID_HEIGHT	16
@@ -728,6 +751,7 @@ struct camss_stats_ope {
 	 sizeof(struct camss_params_wnr_v2_4)	+\
 	 sizeof(struct camss_params_asf_v3_2)	+\
 	 sizeof(struct camss_params_gtm_v1_2)	+\
-	 sizeof(struct camss_params_ltm_v1_5))
+	 sizeof(struct camss_params_ltm_v1_5)	+\
+	 sizeof(struct camss_params_csmce_v1_1))
 
 #endif /* __UAPI_QCOM_CAMSS_CONFIG_H */
