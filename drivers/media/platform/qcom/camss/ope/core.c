@@ -397,6 +397,35 @@ struct ope_fmt_state {
 #define OPE_LTM_DC_SLOT(i)			(((i) + 1) * SZ_4K)	/* aligned */
 #define OPE_LTM_DC_BUF_SIZE			OPE_LTM_DC_SLOT(OPE_MAX_STRIPE)
 
+/* Row sums (RSStats15), for the flicker detection */
+#define OPE_PP_RS_BASE				0x3860
+#define OPE_PP_RS_CFG				(OPE_PP_RS_BASE + 0x00)
+#define		OPE_PP_RS_CFG_EN			BIT(0)
+#define		OPE_PP_RS_CFG_FLAG			BIT(4)
+#define		OPE_PP_RS_CFG_SHIFT			GENMASK(11, 8)
+#define OPE_PP_RS_OFFSET_CFG			(OPE_PP_RS_BASE + 0x08)
+#define		OPE_PP_RS_OFFSET_X			GENMASK(12, 0)
+#define		OPE_PP_RS_OFFSET_Y			GENMASK(29, 16)
+#define OPE_PP_RS_NUM_CFG			(OPE_PP_RS_BASE + 0x0c)
+#define		OPE_PP_RS_NUM_X				GENMASK(3, 0)
+#define		OPE_PP_RS_NUM_Y				GENMASK(25, 16)
+#define OPE_PP_RS_SIZE_CFG			(OPE_PP_RS_BASE + 0x10)
+#define		OPE_PP_RS_SIZE_W			GENMASK(12, 0)
+#define		OPE_PP_RS_SIZE_H			GENMASK(19, 16)
+#define OPE_PP_RS_EDGE_CFG			(OPE_PP_RS_BASE + 0x14)
+#define		OPE_PP_RS_EDGE_LAST			GENMASK(12, 0)
+#define		OPE_PP_RS_EDGE_FIRST			GENMASK(28, 16)
+#define OPE_WR_CLIENT_RS			5
+#define OPE_RS_COLS				CAMSS_STATS_RS_COLS
+#define OPE_RS_MAX_ROWS				CAMSS_STATS_RS_MAX_ROWS
+/*
+ * Each stripe writes the regions it completes (the last one carries over to
+ * the next stripe), packed, for all the rows: as the grid of the LTM a slot
+ * per stripe at 4 KiB boundaries, after the composed sums.
+ */
+#define OPE_RS_SLOT(i)				(((i) + 2) * SZ_4K)
+#define OPE_RS_BUF_SIZE				OPE_RS_SLOT(OPE_MAX_STRIPE)
+
 #define OPE_PP_GTM_BASE				0x0c00
 #define OPE_PP_GTM_DMI_CFG				(OPE_PP_GTM_BASE + 0x08)
 #define		OPE_PP_GTM_DMI_CFG_AUTO_LOAD_EN		BIT(20)
@@ -608,6 +637,7 @@ enum ope_unpacker_format {
 enum ope_packer_format {
 	OPE_PACKER_FMT_PLAIN_8		= 1,
 	OPE_PACKER_FMT_PLAIN_8_ODD_EVEN = 2,
+	OPE_PACKER_FMT_PLAIN_16_16BPP	= 8,
 	OPE_PACKER_FMT_PLAIN_32		= 9,
 	OPE_PACKER_FMT_MIPI_10		= 12,
 };
@@ -722,6 +752,14 @@ struct ope_stripe {
 		bool collect;
 		u32 we_x_init, we_width;
 	} ltm;
+	/*
+	 * Row sums: registers of the stripe, the regions it completes (it
+	 * writes those only, for all the rows one after the other)
+	 */
+	struct {
+		bool en;
+		u32 offset, num, edge, done0, ndone;
+	} rs;
 };
 
 /* OPE tuning parameter state */
@@ -758,6 +796,7 @@ enum ope_entity {
 	OPE_ENTITY_PROC,
 	OPE_ENTITY_DISP,
 	OPE_ENTITY_DISP_OUT,
+	OPE_ENTITY_STATS,
 	OPE_ENTITY_COUNT
 };
 
@@ -765,6 +804,7 @@ enum ope_queue_idx {
 	OPE_QUEUE_FRAME_IN,
 	OPE_QUEUE_DISP_OUT,
 	OPE_QUEUE_PARAMS,
+	OPE_QUEUE_STATS,
 	OPE_QUEUE_COUNT
 };
 
@@ -782,6 +822,7 @@ enum ope_proc_pad {
 	OPE_PROC_PAD_SINK_IN,
 	OPE_PROC_PAD_SINK_PAR,
 	OPE_PROC_PAD_SOURCE,
+	OPE_PROC_PAD_SOURCE_STATS,
 	OPE_PROC_PADS_NUM,
 };
 
@@ -821,6 +862,10 @@ struct ope_ctx {
 		bool ds_en;
 	} ltm;
 	bool			ltm_dc_valid;
+	/* Row sums: grid of the frame */
+	struct {
+		u32 x, y, width, height, rows, shift;
+	} rs;
 
 	struct v4l2_isp_buffer *params_buf;
 };
@@ -881,6 +926,8 @@ struct ope_dev {
 	u8			ltm_bank;
 	void			*ltm_dc;
 	dma_addr_t		ltm_dc_addr;
+	u16			*rs;
+	dma_addr_t		rs_addr;
 };
 
 /* -------- Register accessors -------- */
@@ -1292,6 +1339,126 @@ static void ope_prog_ltm_stripe(struct ope_ctx *ctx, const struct ope_stripe *st
 		     OPE_BUS_WR_CLIENT_CFG_MODE_FRAME);
 }
 
+/*
+ * Row sums over the frame: 8 columns of regions, up to 256 rows, the regions
+ * centred, at most 16 lines high (RSStats15::AdjustROI).
+ */
+static void ope_rs_frame_geometry(struct ope_ctx *ctx, u32 w, u32 h)
+{
+	u32 rh = clamp(h / OPE_RS_MAX_ROWS, 2u, 16u) & ~1u;
+	u32 rw = (w / OPE_RS_COLS) & ~1u;
+
+	ctx->rs.width = rw;
+	ctx->rs.height = rh;
+	ctx->rs.rows = min(h / rh, (u32)OPE_RS_MAX_ROWS);
+	ctx->rs.x = ((w - rw * OPE_RS_COLS) / 2) & ~1u;
+	ctx->rs.y = ((h - rh * ctx->rs.rows) / 2) & ~1u;
+	/* The sums of a region on 16 bits */
+	ctx->rs.shift = rw * rh < 16 ? 0 : 28 - __builtin_clz(rw * rh);
+}
+
+/*
+ * Regions of the stripe that owns [own0, own1) and reads from first: a region
+ * across two stripes is summed by both, the second one completes it.
+ */
+static void ope_rs_stripe_geometry(struct ope_ctx *ctx, struct ope_stripe *stripe,
+				   u32 first, u32 own0, u32 own1)
+{
+	u32 x0 = ctx->rs.x, rw = ctx->rs.width, end = x0 + rw * OPE_RS_COLS;
+	u32 s0 = max(x0, own0), s1 = min(end, own1);
+	u32 c0, c1, fw, lw;
+
+	if (s0 >= s1)
+		return;
+
+	c0 = (s0 - x0) / rw;
+	c1 = (s1 - 1 - x0) / rw;
+	fw = min(x0 + (c0 + 1) * rw, s1) - s0;
+	lw = s1 - max(x0 + c1 * rw, s0);
+
+	stripe->rs.en = true;
+	/* Regions that end in the stripe, the last one carries over */
+	stripe->rs.ndone = (s1 - x0) / rw - (s0 - x0) / rw;
+	stripe->rs.done0 = (s0 - x0) / rw;
+	stripe->rs.num = c1 - c0 + 1;
+	stripe->rs.offset = s0 - first;
+	stripe->rs.edge = FIELD_PREP(OPE_PP_RS_EDGE_FIRST, fw - 1) |
+			  FIELD_PREP(OPE_PP_RS_EDGE_LAST, lw - 1);
+}
+
+static void ope_prog_rs_stripe(struct ope_ctx *ctx, const struct ope_stripe *stripe)
+{
+	struct ope_dev *ope = ctx->ope;
+	u32 c = OPE_WR_CLIENT_RS;
+
+	if (!ope->rs || !stripe->rs.en) {
+		ope_write_pp(ope, OPE_PP_RS_CFG, 0);
+		ope_write_wr(ope, OPE_BUS_WR_CLIENT_CFG(c), 0);
+		return;
+	}
+
+	ope_write_pp(ope, OPE_PP_RS_OFFSET_CFG,
+		     FIELD_PREP(OPE_PP_RS_OFFSET_X, stripe->rs.offset) |
+		     FIELD_PREP(OPE_PP_RS_OFFSET_Y, ctx->rs.y));
+	ope_write_pp(ope, OPE_PP_RS_NUM_CFG,
+		     FIELD_PREP(OPE_PP_RS_NUM_X, stripe->rs.num - 1) |
+		     FIELD_PREP(OPE_PP_RS_NUM_Y, ctx->rs.rows - 1));
+	ope_write_pp(ope, OPE_PP_RS_SIZE_CFG,
+		     FIELD_PREP(OPE_PP_RS_SIZE_W, ctx->rs.width - 1) |
+		     FIELD_PREP(OPE_PP_RS_SIZE_H, ctx->rs.height - 1));
+	ope_write_pp(ope, OPE_PP_RS_EDGE_CFG, stripe->rs.edge);
+	ope_write_pp(ope, OPE_PP_RS_CFG, OPE_PP_RS_CFG_EN | OPE_PP_RS_CFG_FLAG |
+		     FIELD_PREP(OPE_PP_RS_CFG_SHIFT, ctx->rs.shift));
+
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_ADDR_IMAGE(c),
+		     ope->rs_addr + OPE_RS_SLOT(ope_stripe_index(ctx, stripe)));
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_IMAGE_CFG_0(c),
+		     ctx->rs.rows << 16 | max(stripe->rs.ndone, 1u) * 2);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_IMAGE_CFG_1(c), 0);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_IMAGE_CFG_2(c), OPE_RS_COLS * 2);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_PACKER_CFG(c), OPE_PACKER_FMT_PLAIN_16_16BPP);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_CFG(c),
+		     OPE_BUS_WR_CLIENT_CFG_EN | OPE_BUS_WR_CLIENT_CFG_AUTORECOVER |
+		     OPE_BUS_WR_CLIENT_CFG_MODE_FRAME);
+}
+
+/* The sums of the frame from the regions of the stripes, in order */
+static void ope_rs_compose(struct ope_ctx *ctx, u16 *dst)
+{
+	const u8 *rs = (const u8 *)ctx->ope->rs;
+
+	for (unsigned int i = 0; i < OPE_MAX_STRIPE; i++) {
+		const struct ope_stripe *stripe = &ctx->stripe[i];
+		const u16 *slot = (const u16 *)(rs + OPE_RS_SLOT(i));
+
+		if (stripe->rs.en && stripe->rs.ndone)
+			for (unsigned int r = 0; r < ctx->rs.rows; r++)
+				memcpy(dst + r * OPE_RS_COLS + stripe->rs.done0,
+				       slot + r * stripe->rs.ndone, stripe->rs.ndone * 2);
+		if (ope_stripe_is_last(stripe))
+			break;
+	}
+}
+
+static void ope_fill_stats(struct ope_ctx *ctx, struct vb2_v4l2_buffer *vbuf)
+{
+	struct camss_stats_ope *stats = vb2_plane_vaddr(&vbuf->vb2_buf, 0);
+
+	if (!stats)
+		return;
+
+	memset(stats, 0, sizeof(*stats));
+	ope_rs_compose(ctx, &stats->rs[0][0]);
+	stats->flags = CAMSS_STATS_FL_RS;
+	stats->sequence = ctx->fmt_in.sequence - 1;
+	stats->rs_x = ctx->rs.x;
+	stats->rs_y = ctx->rs.y;
+	stats->rs_region_width = ctx->rs.width;
+	stats->rs_region_height = ctx->rs.height;
+	stats->rs_rows = ctx->rs.rows;
+	stats->rs_shift = ctx->rs.shift;
+}
+
 static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 {
 	const struct ope_fmt_state *fi = &ctx->fmt_in;
@@ -1343,6 +1510,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 	ctx->bpcabf_width = crop->width;
 	ctx->bpcabf_height = crop->height;
 	ope_ltm_frame_geometry(ctx, crop->width, crop->height);
+	ope_rs_frame_geometry(ctx, crop->width, crop->height);
 
 	dst_y = dst + compose->top * bpl;
 	dst_c = dst + bpl * fo->height + (compose->top / c_vsub) * c_stride;
@@ -1387,6 +1555,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 		};
 		ope_gen_stripe_ds(&stripe->dsc[OPE_DS_Y_DISP], first, width, height,
 				  y0, y1, out_h, h_scale, v_scale);
+		ope_rs_stripe_geometry(ctx, stripe, first, starts[i], starts[i + 1]);
 		ope_ltm_stripe_geometry(ctx, stripe, crop->width, first, end,
 					starts[i], starts[i + 1], !i, last);
 		ope_gen_stripe_ds(&stripe->dsc[OPE_DS_C_DISP], first / c_hsub,
@@ -2317,6 +2486,7 @@ static void ope_prog_stripe(struct ope_ctx *ctx, struct ope_stripe *stripe)
 	ope_prog_wnr_stripe(ctx, stripe);
 	ope_prog_asf_stripe(ctx, stripe);
 	ope_prog_ltm_stripe(ctx, stripe);
+	ope_prog_rs_stripe(ctx, stripe);
 }
 
 static void ope_params_apply_wb(void *priv, const union camss_isp_params_block *block)
@@ -2607,12 +2777,13 @@ static bool ope_job_ready(void *priv)
 
 static void ope_job_finish(struct ope_ctx *ctx, enum vb2_buffer_state state)
 {
-	struct vb2_v4l2_buffer *src, *dst, *params;
+	struct vb2_v4l2_buffer *src, *dst, *params, *stats;
 	struct ope_dev *ope = ctx->ope;
 
 	src    = ope_queue_remove(ctx, OPE_QUEUE_FRAME_IN);
 	dst    = ope_queue_remove(ctx, OPE_QUEUE_DISP_OUT);
 	params = ope_queue_remove(ctx, OPE_QUEUE_PARAMS);
+	stats  = ope_queue_remove(ctx, OPE_QUEUE_STATS);
 
 	if (dst) {
 		dst->sequence = ctx->fmt_in.sequence++;
@@ -2624,6 +2795,15 @@ static void ope_job_finish(struct ope_ctx *ctx, enum vb2_buffer_state state)
 	ctx->ltm_dc_valid = state == VB2_BUF_STATE_DONE && ope_ltm_enabled(ctx);
 	if (ctx->ltm_dc_valid)
 		ope_ltm_compose(ctx);
+	if (stats) {
+		if (state == VB2_BUF_STATE_DONE && ope->rs)
+			ope_fill_stats(ctx, stats);
+		stats->sequence = dst ? dst->sequence : 0;
+		if (src)
+			stats->vb2_buf.timestamp = src->vb2_buf.timestamp;
+		vb2_set_plane_payload(&stats->vb2_buf, 0, sizeof(struct camss_stats_ope));
+		vb2_buffer_done(&stats->vb2_buf, state);
+	}
 
 	if (dst)
 		vb2_buffer_done(&dst->vb2_buf, state);
@@ -3015,6 +3195,8 @@ static int ope_queue_setup(struct vb2_queue *q, unsigned int *nbuffers,
 		size = ctx->fmt_in.sizeimage ? ctx->fmt_in.sizeimage : PAGE_SIZE;
 	else if (idx == OPE_QUEUE_DISP_OUT)
 		size = ctx->fmt_out.sizeimage ? ctx->fmt_out.sizeimage : PAGE_SIZE;
+	else if (idx == OPE_QUEUE_STATS)
+		size = sizeof(struct camss_stats_ope);
 	else
 		size = v4l2_isp_buffer_size(CAMSS_PARAMS_OPE_MAX_PAYLOAD);
 
@@ -3040,6 +3222,8 @@ static int ope_buf_prepare(struct vb2_buffer *vb)
 		sizeimage = ctx->fmt_in.sizeimage;
 	else if (idx == OPE_QUEUE_DISP_OUT)
 		sizeimage = ctx->fmt_out.sizeimage;
+	else if (idx == OPE_QUEUE_STATS)
+		sizeimage = sizeof(struct camss_stats_ope);
 	else
 		sizeimage = v4l2_isp_buffer_size(CAMSS_PARAMS_OPE_MAX_PAYLOAD);
 
@@ -3241,6 +3425,7 @@ static const unsigned int ope_queue_to_entity[] = {
 	[OPE_QUEUE_FRAME_IN] = OPE_ENTITY_FRAME_IN,
 	[OPE_QUEUE_DISP_OUT] = OPE_ENTITY_DISP_OUT,
 	[OPE_QUEUE_PARAMS]   = OPE_ENTITY_PARAMS,
+	[OPE_QUEUE_STATS]    = OPE_ENTITY_STATS,
 };
 
 static int ope_init_vq(struct ope_ctx *ctx, unsigned int idx)
@@ -3263,9 +3448,13 @@ static int ope_init_vq(struct ope_ctx *ctx, unsigned int idx)
 	q->dev = ope->dev;
 	q->buf_struct_size    = sizeof(struct camss_isp_buf);
 	q->timestamp_flags    = V4L2_BUF_FLAG_TIMESTAMP_COPY;
-	q->min_queued_buffers = (idx == OPE_QUEUE_PARAMS) ? 0 : 1;
+	q->min_queued_buffers = (idx == OPE_QUEUE_PARAMS || idx == OPE_QUEUE_STATS) ? 0 : 1;
 
-	if (idx == OPE_QUEUE_PARAMS) {
+	if (idx == OPE_QUEUE_STATS) {
+		q->type = V4L2_BUF_TYPE_META_CAPTURE;
+		q->mem_ops = &vb2_vmalloc_memops;
+		q->io_modes = VB2_MMAP | VB2_USERPTR;
+	} else if (idx == OPE_QUEUE_PARAMS) {
 		q->type = V4L2_BUF_TYPE_META_OUTPUT;
 		q->mem_ops = &vb2_vmalloc_memops;
 		q->io_modes = VB2_MMAP | VB2_USERPTR;
@@ -3912,6 +4101,16 @@ static int ope_proc_init_state(struct v4l2_subdev *sd,
 			.colorspace = V4L2_COLORSPACE_DEFAULT,
 		};
 
+	/* Statistics source: fixed format, width carries the size in bytes */
+	*v4l2_subdev_state_get_format(state, OPE_PROC_PAD_SOURCE_STATS) =
+		(struct v4l2_mbus_framefmt){
+			.code       = MEDIA_BUS_FMT_FIXED,
+			.width      = sizeof(struct camss_stats_ope),
+			.height     = 1,
+			.field      = V4L2_FIELD_NONE,
+			.colorspace = V4L2_COLORSPACE_DEFAULT,
+		};
+
 	/* Initialise source compose default before cascade */
 	*v4l2_subdev_state_get_compose(state, OPE_PROC_PAD_SOURCE) =
 		(struct v4l2_rect){ 0, 0, OPE_MIN_W, OPE_MIN_H };
@@ -3944,7 +4143,7 @@ static int ope_proc_set_fmt(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *state,
 			    struct v4l2_subdev_format *fmt)
 {
-	if (fmt->pad == OPE_PROC_PAD_SINK_PAR)
+	if (fmt->pad == OPE_PROC_PAD_SINK_PAR || fmt->pad == OPE_PROC_PAD_SOURCE_STATS)
 		return v4l2_subdev_get_fmt(sd, state, fmt);
 
 	if (ope_state_is_busy(sd, state))
@@ -3968,7 +4167,7 @@ static int ope_proc_enum_mbus_code(struct v4l2_subdev *sd,
 	unsigned int nfmts;
 	unsigned int n = 0;
 
-	if (code->pad == OPE_PROC_PAD_SINK_PAR) {
+	if (code->pad == OPE_PROC_PAD_SINK_PAR || code->pad == OPE_PROC_PAD_SOURCE_STATS) {
 		if (code->index)
 			return -EINVAL;
 		code->code = MEDIA_BUS_FMT_FIXED;
@@ -4294,6 +4493,41 @@ static const struct v4l2_ioctl_ops ope_video_ioctl_ops = {
 	.vidioc_unsubscribe_event	= v4l2_event_unsubscribe,
 };
 
+static int ope_g_fmt_stats(struct file *file, void *priv, struct v4l2_format *f)
+{
+	f->fmt.meta.dataformat = V4L2_META_FMT_QCOM_OPE_STATS;
+	f->fmt.meta.buffersize = sizeof(struct camss_stats_ope);
+
+	return 0;
+}
+
+static int ope_enum_fmt_stats(struct file *file, void *priv, struct v4l2_fmtdesc *f)
+{
+	if (f->index)
+		return -EINVAL;
+
+	f->pixelformat = V4L2_META_FMT_QCOM_OPE_STATS;
+
+	return 0;
+}
+
+static const struct v4l2_ioctl_ops ope_stats_ioctl_ops = {
+	.vidioc_querycap		= ope_querycap,
+	.vidioc_enum_fmt_meta_cap	= ope_enum_fmt_stats,
+	.vidioc_g_fmt_meta_cap		= ope_g_fmt_stats,
+	.vidioc_s_fmt_meta_cap		= ope_g_fmt_stats,
+	.vidioc_try_fmt_meta_cap	= ope_g_fmt_stats,
+	.vidioc_reqbufs			= ope_reqbufs,
+	.vidioc_querybuf		= ope_querybuf,
+	.vidioc_qbuf			= ope_qbuf,
+	.vidioc_dqbuf			= ope_dqbuf,
+	.vidioc_prepare_buf		= ope_prepare_buf,
+	.vidioc_create_bufs		= ope_create_bufs,
+	.vidioc_expbuf			= ope_expbuf,
+	.vidioc_streamon		= ope_streamon,
+	.vidioc_streamoff		= ope_streamoff,
+};
+
 static const struct v4l2_ioctl_ops ope_meta_ioctl_ops = {
 	.vidioc_querycap		= ope_querycap,
 	.vidioc_enum_fmt_meta_out	= ope_enum_fmt_meta_out,
@@ -4600,6 +4834,19 @@ static const struct camss_isp_entity_desc ope_entity_descs[] = {
 			{ }
 		},
 	},
+	[OPE_ENTITY_STATS] = {
+		.name      = "ope_stats",
+		.obj_type  = MEDIA_ENTITY_TYPE_VIDEO_DEVICE,
+		.function  = MEDIA_ENT_F_IO_V4L,
+		.vdev.caps = V4L2_CAP_META_CAPTURE | V4L2_CAP_STREAMING,
+		.vdev.drvdata = (void *)(uintptr_t)OPE_QUEUE_STATS,
+		.vdev.fops = &ope_fops,
+		.vdev.ioctl_ops = &ope_stats_ioctl_ops,
+		.pads = (const struct camss_isp_pad_desc[]) {
+			{ MEDIA_PAD_FL_SINK, OPE_ENTITY_PROC, OPE_PROC_PAD_SOURCE_STATS, 0 },
+			{ }
+		},
+	},
 	[OPE_ENTITY_PROC] = {
 		.name       = "ope_proc",
 		.obj_type   = MEDIA_ENTITY_TYPE_V4L2_SUBDEV,
@@ -4611,6 +4858,7 @@ static const struct camss_isp_entity_desc ope_entity_descs[] = {
 			{ MEDIA_PAD_FL_SINK,   OPE_ENTITY_PARAMS, 0, 0 },
 			{ MEDIA_PAD_FL_SOURCE, OPE_ENTITY_DISP, OPE_DISP_PAD_SINK,
 				MEDIA_LNK_FL_ENABLED },
+			{ MEDIA_PAD_FL_SOURCE, OPE_ENTITY_STATS, 0, 0 },
 			{ }
 		},
 	},
@@ -4937,6 +5185,7 @@ static int ope_probe(struct platform_device *pdev)
 	/* Grid of the local tone mapping, without it the module stays off */
 	ope->ltm_dc = dmam_alloc_coherent(dev, OPE_LTM_DC_BUF_SIZE, &ope->ltm_dc_addr,
 					  GFP_KERNEL);
+	ope->rs = dmam_alloc_coherent(dev, OPE_RS_BUF_SIZE, &ope->rs_addr, GFP_KERNEL);
 
 	ret = ope_init_power(ope);
 	if (ret) {
