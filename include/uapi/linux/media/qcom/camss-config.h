@@ -43,6 +43,8 @@
  *	(CLC_ASF 3.2), &struct camss_params_asf_v3_2
  * @CAMSS_PARAMS_GTM_V1_2: global tone mapping
  *	(CLC_GTM 1.2), &struct camss_params_gtm_v1_2
+ * @CAMSS_PARAMS_LTM_V1_5: local tone mapping
+ *	(CLC_LTM 1.5), &struct camss_params_ltm_v1_5
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN_V1_4 = 1,
@@ -54,6 +56,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_WNR_V2_4 = 7,
 	CAMSS_PARAMS_ASF_V3_2 = 8,
 	CAMSS_PARAMS_GTM_V1_2 = 9,
+	CAMSS_PARAMS_LTM_V1_5 = 10,
 };
 
 /* Number of entries in each CLC_GLUT 1.5 channel curve. */
@@ -534,6 +537,53 @@ struct camss_params_gtm_v1_2 {
 	__u16 _pad[3];
 } __attribute__((aligned(8)));
 
+/* Lookup tables of the local tone mapping, in 32 bit words */
+#define CAMSS_LTM_WT_SIZE_V1_5		24
+#define CAMSS_LTM_CURVE_SIZE_V1_5		64
+#define CAMSS_LTM_SCALE_SIZE_V1_5		64
+#define CAMSS_LTM_MASK_SIZE_V1_5		64
+#define CAMSS_LTM_LCE_SIZE_V1_5		16
+#define CAMSS_LTM_LUT_SIZE_V1_5		(CAMSS_LTM_WT_SIZE_V1_5 + CAMSS_LTM_CURVE_SIZE_V1_5 +	\
+					 CAMSS_LTM_SCALE_SIZE_V1_5 + CAMSS_LTM_MASK_SIZE_V1_5 +	\
+					 2 * CAMSS_LTM_LCE_SIZE_V1_5)
+
+#define CAMSS_LTM_FL_MASK_FILTER	(1U << 0)
+#define CAMSS_LTM_FL_IMAGE_PROCESS	(1U << 1)
+
+/**
+ * struct camss_params_ltm_v1_5 - Local tone mapping
+ *
+ * Implements the CLC_LTM module of the OPE. The module collects a grid of
+ * the downscaled luminance of each frame (13 x 10 nodes), and processes the
+ * next frame with it: each pixel follows tone curves blended from the
+ * neighbouring nodes. The driver handles the grid (its geometry along the
+ * stripes, the write engine and the reload of the previous frame); the
+ * parameters below are the tuning, in the units of the hardware.
+ *
+ * @flags:         CAMSS_LTM_FL_* (bits 8 and 9 of the module configuration)
+ * @rgb2y:         luminance weights of red, green and blue (6u Q6), and the
+ *                 weight of the maximum channel (7u Q6)
+ * @ip_cfg:        the two fields of the interpolation configuration (10u)
+ * @lut:           lookup tables 1 to 6, as the hardware takes them: the
+ *                 weights (24, plain values), then the tone curve, the
+ *                 scale, the mask curve (64 each) and the positive and
+ *                 negative local contrast scales (16 each), with the value
+ *                 in bits 11:0 and the difference to the next one in bits
+ *                 23:12 (signed)
+ *
+ * @header:        block header; @header.type = CAMSS_PARAMS_LTM_V1_5
+ * @_pad, @_pad1:  padding, must be zero
+ */
+struct camss_params_ltm_v1_5 {
+	struct v4l2_isp_block_header header;
+	__u8 flags;
+	__u8 rgb2y[4];
+	__u8 _pad[3];
+	__u16 ip_cfg[2];
+	__u32 lut[CAMSS_LTM_LUT_SIZE_V1_5];
+	__u32 _pad1;
+} __attribute__((aligned(8)));
+
 /* Statistics of the TFE (V4L2_META_FMT_QCOM_ISP_STATS) */
 #define CAMSS_STATS_BG_GRID_WIDTH	16
 #define CAMSS_STATS_BG_GRID_HEIGHT	16
@@ -603,6 +653,7 @@ struct camss_stats_tfe {
 	 sizeof(struct camss_params_bpcabf_v4_1)	+\
 	 sizeof(struct camss_params_wnr_v2_4)	+\
 	 sizeof(struct camss_params_asf_v3_2)	+\
-	 sizeof(struct camss_params_gtm_v1_2))
+	 sizeof(struct camss_params_gtm_v1_2)	+\
+	 sizeof(struct camss_params_ltm_v1_5))
 
 #endif /* __UAPI_QCOM_CAMSS_CONFIG_H */
