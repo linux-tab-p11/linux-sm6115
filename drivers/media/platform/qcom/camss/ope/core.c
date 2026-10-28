@@ -324,6 +324,17 @@ struct ope_fmt_state {
 #define		OPE_PP_WNR_RNR_CF			GENMASK(15, 8)
 #define		OPE_PP_WNR_RNR_SHIFT			GENMASK(20, 16)
 
+#define OPE_PP_GTM_BASE				0x0c00
+#define OPE_PP_GTM_DMI_CFG				(OPE_PP_GTM_BASE + 0x08)
+#define		OPE_PP_GTM_DMI_CFG_AUTO_LOAD_EN		BIT(20)
+#define OPE_PP_GTM_DMI_LUT_CFG				(OPE_PP_GTM_BASE + 0x0c)
+#define		OPE_PP_GTM_DMI_LUT_SEL			1
+#define OPE_PP_GTM_DMI_DATA				(OPE_PP_GTM_BASE + 0x10)
+#define OPE_PP_GTM_DMI_LUT_BANK_CFG			(OPE_PP_GTM_BASE + 0x58)
+#define OPE_PP_GTM_MODULE_LUT_BANK_CFG			(OPE_PP_GTM_BASE + 0x5c)
+#define OPE_PP_GTM_MODULE_CFG				(OPE_PP_GTM_BASE + 0x60)
+#define		OPE_PP_GTM_MODULE_CFG_EN		BIT(0)
+
 #define OPE_PP_ASF_BASE				0x2600
 #define OPE_PP_ASF_DMI_CFG				(OPE_PP_ASF_BASE + 0x08)
 #define		OPE_PP_ASF_DMI_CFG_AUTO_LOAD_EN		BIT(20)
@@ -658,6 +669,7 @@ struct ope_config {
 	struct camss_params_bpcabf_v4_1		bpcabf;
 	struct camss_params_wnr_v2_4		wnr;
 	struct camss_params_asf_v3_2		asf;
+	struct camss_params_gtm_v1_2		gtm;
 	struct ope_params_demo			demo;
 };
 
@@ -792,6 +804,7 @@ struct ope_dev {
 	/* Bank of the noise LUT of the adaptive Bayer filter in use */
 	u8			bpcabf_bank;
 	u8			asf_bank;
+	u8			gtm_bank;
 };
 
 /* -------- Register accessors -------- */
@@ -1632,6 +1645,65 @@ static void ope_prog_asf_stripe(struct ope_ctx *ctx, const struct ope_stripe *st
 				min_t(u64, (s64)bx * bx + (s64)by * by, 0xfffffff)));
 }
 
+/*
+ * Global tone mapping: the curve is a LUT of 64 segments between the knots
+ * of the levels, each with its base gain (Q10) and its slope (gain steps of
+ * 1/256 per level, 24 bits signed).
+ */
+static const u16 ope_gtm_knots[CAMSS_GTM_KNOTS_V1_2] = {
+	0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120,
+	128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232,
+	240, 248, 256, 268, 288, 304, 328, 352, 380, 412, 448, 488, 536, 596,
+	664, 744, 828, 928, 1032, 1152, 1276, 1412, 1560, 1716, 1880, 2056,
+	2244, 2440, 2648, 2864, 3088, 3328, 3572, 3828, 4096,
+};
+
+static void ope_gtm_load_lut(struct ope_dev *ope, const u16 *gain, u8 bank)
+{
+	ope_write_pp(ope, OPE_PP_GTM_DMI_LUT_BANK_CFG, bank);
+	ope_write_pp(ope, OPE_PP_GTM_DMI_LUT_CFG, OPE_PP_GTM_DMI_LUT_SEL);
+	ope_write_pp(ope, OPE_PP_GTM_DMI_CFG, OPE_PP_GTM_DMI_CFG_AUTO_LOAD_EN);
+
+	for (unsigned int i = 0; i < CAMSS_GTM_KNOTS_V1_2 - 1; i++) {
+		int dx = ope_gtm_knots[i + 1] - ope_gtm_knots[i];
+		int dg = ((int)gain[i + 1] - (int)gain[i]) * 256;
+		int slope = (dg + (dg < 0 ? -dx / 2 : dx / 2)) / dx;
+
+		slope = clamp(slope, -0x800000, 0x7fffff);
+		ope_write_pp(ope, OPE_PP_GTM_DMI_DATA, gain[i] | (u32)slope << 16);
+		ope_write_pp(ope, OPE_PP_GTM_DMI_DATA, ((u32)slope >> 16) & 0xff);
+	}
+
+	ope_write_pp(ope, OPE_PP_GTM_DMI_LUT_CFG, 0);
+}
+
+static void ope_prog_gtm(struct ope_ctx *ctx, bool force)
+{
+	struct camss_params_gtm_v1_2 *p = &ctx->config.gtm;
+	bool enable = !(p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE);
+	bool dirty = p->header.flags & CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+	struct ope_dev *ope = ctx->ope;
+	u8 bank;
+
+	if (!force && !dirty)
+		return;
+
+	p->header.flags &= ~CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+
+	if (!enable) {
+		ope_write_pp(ope, OPE_PP_GTM_MODULE_CFG, 0);
+		return;
+	}
+
+	/* The DMI port only takes data with the module enabled */
+	ope_write_pp(ope, OPE_PP_GTM_MODULE_CFG, OPE_PP_GTM_MODULE_CFG_EN);
+
+	bank = !ope->gtm_bank;
+	ope_gtm_load_lut(ope, p->gain, bank);
+	ope_write_pp(ope, OPE_PP_GTM_MODULE_LUT_BANK_CFG, bank);
+	ope->gtm_bank = bank;
+}
+
 static void ope_bpcabf_load_lut(struct ope_dev *ope, const u16 *lut, u8 bank)
 {
 	ope_write_pp(ope, OPE_PP_BPCABF_DMI_LUT_BANK_CFG, bank);
@@ -1787,6 +1859,7 @@ static void ope_glut_cache_invalidate(struct ope_dev *ope)
 {
 	ope->bpcabf_bank = 0;
 	ope->asf_bank = 0;
+	ope->gtm_bank = 0;
 	ope->glut_bank[0].valid = false;
 	ope->glut_bank[1].valid = false;
 	ope->glut_cur_bank = 0;
@@ -1967,6 +2040,13 @@ static void ope_params_apply_asf(void *priv, const union camss_isp_params_block 
 	camss_isp_params_copy_block(&ctx->config.asf, block, sizeof(ctx->config.asf));
 }
 
+static void ope_params_apply_gtm(void *priv, const union camss_isp_params_block *block)
+{
+	struct ope_ctx *ctx = priv;
+
+	camss_isp_params_copy_block(&ctx->config.gtm, block, sizeof(ctx->config.gtm));
+}
+
 static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_WB_GAIN_V1_4]       = { sizeof(struct camss_params_wb_gain_v1_4) },
 	[CAMSS_PARAMS_CHROMA_ENHAN_V1_2]  = { sizeof(struct camss_params_chroma_enhan_v1_2) },
@@ -1975,6 +2055,7 @@ static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_BPCABF_V4_1]        = { sizeof(struct camss_params_bpcabf_v4_1) },
 	[CAMSS_PARAMS_WNR_V2_4]           = { sizeof(struct camss_params_wnr_v2_4) },
 	[CAMSS_PARAMS_ASF_V3_2]           = { sizeof(struct camss_params_asf_v3_2) },
+	[CAMSS_PARAMS_GTM_V1_2]           = { sizeof(struct camss_params_gtm_v1_2) },
 };
 
 static const camss_isp_params_handler_fn ope_params_handlers[] = {
@@ -1985,6 +2066,7 @@ static const camss_isp_params_handler_fn ope_params_handlers[] = {
 	[CAMSS_PARAMS_BPCABF_V4_1]        = ope_params_apply_bpcabf,
 	[CAMSS_PARAMS_WNR_V2_4]           = ope_params_apply_wnr,
 	[CAMSS_PARAMS_ASF_V3_2]           = ope_params_apply_asf,
+	[CAMSS_PARAMS_GTM_V1_2]           = ope_params_apply_gtm,
 };
 
 static struct vb2_v4l2_buffer *ope_queue_remove(struct ope_ctx *ctx,
@@ -2124,6 +2206,11 @@ static const struct ope_config ope_default_config = {
 	},
 	.asf = {
 		.header.type = CAMSS_PARAMS_ASF_V3_2,
+		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
+				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
+	},
+	.gtm = {
+		.header.type = CAMSS_PARAMS_GTM_V1_2,
 		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
 				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
 	},
@@ -2395,6 +2482,7 @@ static void ope_run_job(struct ope_ctx *ctx)
 	ope_prog_bpcabf(ctx, ctx_changed);
 	ope_prog_wnr(ctx, ctx_changed);
 	ope_prog_asf(ctx, ctx_changed);
+	ope_prog_gtm(ctx, ctx_changed);
 	ope_prog_wb(ctx, ctx_changed);
 	ope_prog_bayer2rgb(ctx, ctx_changed);
 	ope_prog_color_correct(ctx, ctx_changed);
