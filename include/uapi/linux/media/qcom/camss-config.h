@@ -41,6 +41,8 @@
  *	(CLC_WNR 2.4), &struct camss_params_wnr_v2_4
  * @CAMSS_PARAMS_ASF_V3_2: adaptive spatial filter, the sharpening
  *	(CLC_ASF 3.2), &struct camss_params_asf_v3_2
+ * @CAMSS_PARAMS_GTM_V1_2: global tone mapping
+ *	(CLC_GTM 1.2), &struct camss_params_gtm_v1_2
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN_V1_4 = 1,
@@ -51,6 +53,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_BPCABF_V4_1 = 6,
 	CAMSS_PARAMS_WNR_V2_4 = 7,
 	CAMSS_PARAMS_ASF_V3_2 = 8,
+	CAMSS_PARAMS_GTM_V1_2 = 9,
 };
 
 /* Number of entries in each CLC_GLUT 1.5 channel curve. */
@@ -508,6 +511,29 @@ struct camss_params_asf_v3_2 {
 	__u8 lut[CAMSS_ASF_LUTS_V3_2][CAMSS_ASF_LUT_SIZE_V3_2];
 } __attribute__((aligned(8)));
 
+/* Knots of the global tone mapping curve */
+#define CAMSS_GTM_KNOTS_V1_2			65
+
+/**
+ * struct camss_params_gtm_v1_2 - Global tone mapping
+ *
+ * Implements the CLC_GTM module of the OPE: each linear RGB pixel is scaled
+ * by a gain that depends on its level, 0 to 4095. The curve goes through
+ * gains at 65 knots, interpolated linearly between them; the knots are, in
+ * levels: 0 to 256 by 8, then 268, 288, 304, 328, 352, 380, 412, 448, 488,
+ * 536, 596, 664, 744, 828, 928, 1032, 1152, 1276, 1412, 1560, 1716, 1880,
+ * 2056, 2244, 2440, 2648, 2864, 3088, 3328, 3572, 3828 and 4096.
+ *
+ * @header: block header; @header.type = CAMSS_PARAMS_GTM_V1_2
+ * @gain:   gains at the knots (Q10, 1024 = 1.0)
+ * @_pad:   padding, must be zero
+ */
+struct camss_params_gtm_v1_2 {
+	struct v4l2_isp_block_header header;
+	__u16 gain[CAMSS_GTM_KNOTS_V1_2];
+	__u16 _pad[3];
+} __attribute__((aligned(8)));
+
 /* Statistics of the TFE (V4L2_META_FMT_QCOM_ISP_STATS) */
 #define CAMSS_STATS_BG_GRID_WIDTH	16
 #define CAMSS_STATS_BG_GRID_HEIGHT	16
@@ -576,6 +602,7 @@ struct camss_stats_tfe {
 	 sizeof(struct camss_params_glut_v1_5)	+\
 	 sizeof(struct camss_params_bpcabf_v4_1)	+\
 	 sizeof(struct camss_params_wnr_v2_4)	+\
-	 sizeof(struct camss_params_asf_v3_2))
+	 sizeof(struct camss_params_asf_v3_2)	+\
+	 sizeof(struct camss_params_gtm_v1_2))
 
 #endif /* __UAPI_QCOM_CAMSS_CONFIG_H */
