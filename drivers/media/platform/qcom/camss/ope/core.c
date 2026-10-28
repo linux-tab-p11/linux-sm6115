@@ -164,6 +164,7 @@ struct ope_fmt_state {
 #define OPE_BUS_WR_VIOLATION_STATUS				0x064
 #define OPE_BUS_WR_IMAGE_SIZE_VIOLATION_STATUS			0x070
 #define OPE_BUS_WR_CLIENT_CFG(c)				(0x200 + (c) * 0x100)
+#define		OPE_BUS_WR_CLIENT_CFG_MODE_FRAME	BIT(16)
 #define		OPE_BUS_WR_CLIENT_CFG_EN		BIT(0)
 #define		OPE_BUS_WR_CLIENT_CFG_AUTORECOVER	BIT(4)
 #define OPE_BUS_WR_CLIENT_ADDR_IMAGE(c)				(0x204 + (c) * 0x100)
@@ -325,6 +326,76 @@ struct ope_fmt_state {
 #define		OPE_PP_WNR_RNR_SLOPE			GENMASK(7, 0)
 #define		OPE_PP_WNR_RNR_CF			GENMASK(15, 8)
 #define		OPE_PP_WNR_RNR_SHIFT			GENMASK(20, 16)
+
+#define OPE_PP_LTM_BASE				0x0e00
+#define OPE_PP_LTM_DMI_CFG				(OPE_PP_LTM_BASE + 0x08)
+#define		OPE_PP_LTM_DMI_CFG_AUTO_LOAD_EN		BIT(20)
+#define OPE_PP_LTM_DMI_LUT_CFG				(OPE_PP_LTM_BASE + 0x0c)
+#define OPE_PP_LTM_DMI_DATA				(OPE_PP_LTM_BASE + 0x10)
+#define OPE_PP_LTM_DMI_LUT_BANK_CFG			(OPE_PP_LTM_BASE + 0x58)
+#define OPE_PP_LTM_MODULE_LUT_BANK_CFG			(OPE_PP_LTM_BASE + 0x5c)
+#define OPE_PP_LTM_MODULE_CFG				(OPE_PP_LTM_BASE + 0x60)
+#define		OPE_PP_LTM_MODULE_CFG_EN		BIT(0)
+#define		OPE_PP_LTM_MODULE_CFG_FLAGS		GENMASK(9, 8)
+#define		OPE_PP_LTM_MODULE_CFG_DC_COLLECT	BIT(10)
+#define		OPE_PP_LTM_MODULE_CFG_DC_PROCESS	BIT(11)
+#define		OPE_PP_LTM_MODULE_CFG_DS_EN		BIT(12)
+#define OPE_PP_LTM_DC_CFG				(OPE_PP_LTM_BASE + 0x68)
+#define		OPE_PP_LTM_DC_SUM_CLEAR			BIT(0)
+#define		OPE_PP_LTM_DC_INIT_CELLNUM_X		GENMASK(11, 8)
+#define		OPE_PP_LTM_DC_INIT_DX			GENMASK(16, 12)
+#define		OPE_PP_LTM_DC_DS_FAC			GENMASK(21, 20)
+#define		OPE_PP_LTM_DC_CONV_START		GENMASK(27, 24)
+#define		OPE_PP_LTM_DC_CONV_END			GENMASK(31, 28)
+#define OPE_PP_LTM_DS_SKIP_CFG				(OPE_PP_LTM_BASE + 0x6c)
+#define		OPE_PP_LTM_DS_SKIP_X			GENMASK(13, 0)
+#define		OPE_PP_LTM_DS_SKIP_Y			GENMASK(29, 16)
+#define OPE_PP_LTM_DC_RANGE_CFG				(OPE_PP_LTM_BASE + 0x70)
+#define		OPE_PP_LTM_DC_XSTART			GENMASK(13, 0)
+#define		OPE_PP_LTM_DC_XEND			GENMASK(29, 16)
+#define OPE_PP_LTM_RGB2Y_CFG				(OPE_PP_LTM_BASE + 0x74)
+#define OPE_PP_LTM_IP_X_CFG				(OPE_PP_LTM_BASE + 0x78)
+#define OPE_PP_LTM_IP_X_P_CFG				(OPE_PP_LTM_BASE + 0x7c)
+#define OPE_PP_LTM_IP_Y_CFG				(OPE_PP_LTM_BASE + 0x80)
+#define OPE_PP_LTM_IP_Y_P_CFG				(OPE_PP_LTM_BASE + 0x84)
+#define		OPE_PP_LTM_IP_INIT_CELLNUM		GENMASK(3, 0)
+#define		OPE_PP_LTM_IP_INIT_D			GENMASK(14, 4)
+#define		OPE_PP_LTM_IP_INIT_P			GENMASK(31, 16)
+#define OPE_PP_LTM_IP_INV_Y_CFG				(OPE_PP_LTM_BASE + 0x88)
+#define OPE_PP_LTM_IP_INV_X_CFG				(OPE_PP_LTM_BASE + 0x8c)
+#define		OPE_PP_LTM_IP_INV_CELLSIZE		GENMASK(31, 20)
+#define OPE_PP_LTM_IP_CELLSIZE_CFG			(OPE_PP_LTM_BASE + 0x90)
+#define		OPE_PP_LTM_IP_CELLSIZE_X		GENMASK(10, 0)
+#define		OPE_PP_LTM_IP_CELLSIZE_Y		GENMASK(26, 16)
+#define OPE_PP_LTM_IP_7_CFG				(OPE_PP_LTM_BASE + 0x94)
+#define OPE_PP_LTM_MN_CFG				(OPE_PP_LTM_BASE + 0x98)
+#define		OPE_PP_LTM_MN_DS_EN_X			BIT(9)
+#define		OPE_PP_LTM_MN_DS_EN_Y			BIT(10)
+#define OPE_PP_LTM_MN_IMAGE_SIZE_CFG			(OPE_PP_LTM_BASE + 0x9c)
+#define		OPE_PP_LTM_MN_SIZE_Y			GENMASK(13, 0)
+#define		OPE_PP_LTM_MN_SIZE_X			GENMASK(29, 16)
+#define OPE_PP_LTM_MN_H_CFG				(OPE_PP_LTM_BASE + 0xa0)
+#define OPE_PP_LTM_MN_H_PHASE_CFG			(OPE_PP_LTM_BASE + 0xa4)
+#define OPE_PP_LTM_MN_V_CFG				(OPE_PP_LTM_BASE + 0xa8)
+#define OPE_PP_LTM_MN_V_PHASE_CFG			(OPE_PP_LTM_BASE + 0xac)
+#define		OPE_PP_LTM_MN_STEP			GENMASK(28, 0)
+#define		OPE_PP_LTM_MN_Q2			GENMASK(31, 30)
+
+/* Grid of the local tone mapping: 13 x 10 nodes of 3 words, by the client 7 */
+#define OPE_LTM_DC_NODES_X			13
+#define OPE_LTM_DC_NODES_Y			10
+#define OPE_LTM_DC_NODE_BYTES			12
+#define OPE_LTM_DC_STRIDE			(OPE_LTM_DC_NODES_X * OPE_LTM_DC_NODE_BYTES)
+#define OPE_LTM_DC_SIZE				(OPE_LTM_DC_STRIDE * OPE_LTM_DC_NODES_Y)
+#define OPE_LTM_DC_WORDS			(OPE_LTM_DC_SIZE / 4)
+#define OPE_WR_CLIENT_LTM_DC			7
+/*
+ * The client writes each stripe's nodes, all the rows, one after the other
+ * (frame mode): a slot per stripe, after the grid, at 4 KiB boundaries as
+ * the client needs, and the driver composes the grid at the end of the frame.
+ */
+#define OPE_LTM_DC_SLOT(i)			(((i) + 1) * SZ_4K)	/* aligned */
+#define OPE_LTM_DC_BUF_SIZE			OPE_LTM_DC_SLOT(OPE_MAX_STRIPE)
 
 #define OPE_PP_GTM_BASE				0x0c00
 #define OPE_PP_GTM_DMI_CFG				(OPE_PP_GTM_BASE + 0x08)
@@ -536,6 +607,7 @@ enum ope_unpacker_format {
 enum ope_packer_format {
 	OPE_PACKER_FMT_PLAIN_8		= 1,
 	OPE_PACKER_FMT_PLAIN_8_ODD_EVEN = 2,
+	OPE_PACKER_FMT_PLAIN_32		= 9,
 	OPE_PACKER_FMT_MIPI_10		= 12,
 };
 
@@ -643,6 +715,12 @@ struct ope_stripe {
 		bool enabled;
 	} dst[OPE_WR_CLIENT_MAX];
 	struct ope_dsc_config dsc[OPE_DS_MAX];
+	/* Local tone mapping: registers of the stripe, grid write engine */
+	struct {
+		u32 dc_cfg, ds_skip, dc_range, ip_x, ip_x_p, mn_size, mn_h, mn_h_phase;
+		bool collect;
+		u32 we_x_init, we_width;
+	} ltm;
 };
 
 /* OPE tuning parameter state */
@@ -669,6 +747,7 @@ struct ope_config {
 	struct camss_params_wnr			wnr;
 	struct camss_params_asf			asf;
 	struct camss_params_gtm			gtm;
+	struct camss_params_ltm			ltm;
 	struct ope_params_demo			demo;
 };
 
@@ -734,6 +813,13 @@ struct ope_ctx {
 	/* Size of the processed image, for the radial noise reduction */
 	u32			bpcabf_width;
 	u32			bpcabf_height;
+	/* Frame geometry of the local tone mapping, and a grid to process with */
+	struct {
+		u32 ds_fac, step_y, ip_y, ip_y_p, ip_inv_x, ip_inv_y, ip_cellsize;
+		u32 dc_cfg_y, ds_skip_y, mn_v, mn_v_phase, mn_size_y;
+		bool ds_en;
+	} ltm;
+	bool			ltm_dc_valid;
 
 	struct v4l2_isp_buffer *params_buf;
 };
@@ -791,6 +877,9 @@ struct ope_dev {
 	u8			bpcabf_bank;
 	u8			asf_bank;
 	u8			gtm_bank;
+	u8			ltm_bank;
+	void			*ltm_dc;
+	dma_addr_t		ltm_dc_addr;
 };
 
 /* -------- Register accessors -------- */
@@ -941,6 +1030,265 @@ static void ope_gen_stripe_ds(struct ope_dsc_config *dsc, unsigned int first,
 	dsc->crop_last_line = out_height - 1;
 }
 
+/*
+ * Local tone mapping. The module downscales the luminance (MN downscaler) to
+ * 288 x 216 (or a half, a quarter for small images) and sums it in cells of
+ * 24 pixels centred on 13 x 10 nodes; the client 7 writes the nodes, 3 words
+ * each, that the next frame reloads in the LUT 7. The geometry follows the
+ * CamX striping library (OPE_configureLTMDC): each stripe downscales from the
+ * first sample it owns and collects the columns it owns, contiguous from left
+ * to right, the partial sums of the cells across stripes stay in the module.
+ */
+
+struct ope_ltm_dc {
+	bool collect;
+	u32 skip, input_last, phase_init, cellnum, dx, conv_start, conv_end, xend;
+};
+
+static void ope_ltm_dc_axis(u32 in_first, u32 in_last, int first, int last, u32 step,
+			    u32 ds_fac, struct ope_ltm_dc *dc)
+{
+	u32 cell = 24 >> ds_fac, half = cell / 2, n;
+	u64 pos = (u64)max(first, 0) * step;
+	u32 p5 = pos >> 21;
+
+	dc->collect = last >= first && last >= 0;
+	dc->skip = p5 > in_first ? p5 - in_first : 0;
+	dc->input_last = in_last > p5 ? in_last - p5 : 0;
+	dc->phase_init = pos & 0x1fffff;
+
+	if (first < (int)half) {
+		dc->cellnum = 0;
+		dc->dx = max(first, 0);
+	} else {
+		dc->cellnum = (first - half) / cell + 1;
+		dc->dx = (first - half) % cell;
+	}
+	dc->conv_start = dc->cellnum ? dc->cellnum - 1 : 0;
+
+	n = last + 1 < (int)half ? 0 : (last + 1 - half) / cell + 1;
+	if (last < (int)(cell * 12) - 1)
+		dc->conv_end = n <= dc->conv_start + 2 ? dc->conv_start : n - 2;
+	else
+		dc->conv_end = 12;
+	dc->xend = dc->collect ? last - first : 0;
+}
+
+static u32 ope_ltm_q2(u32 in, u32 out)
+{
+	/* CamX: by the downscaling ratio, 3 up to 16, 0 above 64 */
+	if (in > out * 64)
+		return 0;
+	if (in > out * 32)
+		return 1;
+	if (in > out * 16)
+		return 2;
+	return 3;
+}
+
+/* Frame geometry of the local tone mapping, for an image of w x h */
+static void ope_ltm_frame_geometry(struct ope_ctx *ctx, u32 w, u32 h)
+{
+	u32 ds = (w >= 288 && h >= 216) ? 0 : (w >= 144 && h >= 108) ? 1 : 2;
+	u32 dsw = 288 >> ds, dsh = 216 >> ds;
+	u32 cell_x = DIV_ROUND_UP(max(w, 320u), 12), cell_y = DIV_ROUND_UP(max(h, 240u), 9);
+	struct ope_ltm_dc dc;
+
+	ctx->ltm.ds_fac = ds;
+	ctx->ltm.step_y = div_u64((u64)h << 21, dsh);
+	ctx->ltm.ds_en = w > dsw || h > dsh;
+
+	ope_ltm_dc_axis(0, h - 1, 0, dsh - 1, ctx->ltm.step_y, ds, &dc);
+	ctx->ltm.ds_skip_y = FIELD_PREP(OPE_PP_LTM_DS_SKIP_Y, dc.skip);
+	ctx->ltm.mn_size_y = FIELD_PREP(OPE_PP_LTM_MN_SIZE_Y, dc.input_last);
+	ctx->ltm.mn_v = FIELD_PREP(OPE_PP_LTM_MN_STEP, ctx->ltm.step_y) |
+			FIELD_PREP(OPE_PP_LTM_MN_Q2, ope_ltm_q2(h, dsh));
+	ctx->ltm.mn_v_phase = dc.phase_init;
+
+	ctx->ltm.ip_inv_x = FIELD_PREP(OPE_PP_LTM_IP_INV_CELLSIZE, 65536 / cell_x);
+	ctx->ltm.ip_inv_y = FIELD_PREP(OPE_PP_LTM_IP_INV_CELLSIZE, 65536 / cell_y);
+	ctx->ltm.ip_cellsize = FIELD_PREP(OPE_PP_LTM_IP_CELLSIZE_X, cell_x) |
+			       FIELD_PREP(OPE_PP_LTM_IP_CELLSIZE_Y, cell_y);
+	ctx->ltm.ip_y = 0;
+	ctx->ltm.ip_y_p = 0;
+}
+
+/*
+ * Stripe geometry: the stripe reads [first, end) and owns [own0, own1) of
+ * the image of width w.
+ */
+static void ope_ltm_stripe_geometry(struct ope_ctx *ctx, struct ope_stripe *stripe,
+				    u32 w, u32 first, u32 end, u32 own0, u32 own1,
+				    bool leftmost, bool rightmost)
+{
+	u32 ds = ctx->ltm.ds_fac, dsw = 288 >> ds;
+	u32 step = div_u64((u64)w << 21, dsw);
+	u32 cell_x = DIV_ROUND_UP(max(w, 320u), 12);
+	int c0, c1;
+	struct ope_ltm_dc dc;
+
+	/* Downscaled columns whose input starts in the pixels the stripe owns */
+	c0 = leftmost ? 0 : DIV_ROUND_UP_ULL((u64)own0 << 21, step);
+	c1 = rightmost ? dsw - 1 : (int)DIV_ROUND_UP_ULL((u64)own1 << 21, step) - 1;
+	ope_ltm_dc_axis(first, end - 1, c0, c1, step, ds, &dc);
+
+	stripe->ltm.collect = dc.collect;
+	stripe->ltm.dc_cfg = (leftmost ? OPE_PP_LTM_DC_SUM_CLEAR : 0) |
+			     FIELD_PREP(OPE_PP_LTM_DC_INIT_CELLNUM_X, dc.cellnum) |
+			     FIELD_PREP(OPE_PP_LTM_DC_INIT_DX, dc.dx) |
+			     FIELD_PREP(OPE_PP_LTM_DC_DS_FAC, ds) |
+			     FIELD_PREP(OPE_PP_LTM_DC_CONV_START, dc.conv_start) |
+			     FIELD_PREP(OPE_PP_LTM_DC_CONV_END, dc.conv_end);
+	stripe->ltm.ds_skip = FIELD_PREP(OPE_PP_LTM_DS_SKIP_X, dc.skip) | ctx->ltm.ds_skip_y;
+	stripe->ltm.dc_range = FIELD_PREP(OPE_PP_LTM_DC_XSTART, 0) |
+			       FIELD_PREP(OPE_PP_LTM_DC_XEND, dc.xend);
+	stripe->ltm.mn_size = FIELD_PREP(OPE_PP_LTM_MN_SIZE_X, dc.input_last) |
+			      ctx->ltm.mn_size_y;
+	stripe->ltm.mn_h = FIELD_PREP(OPE_PP_LTM_MN_STEP, step) |
+			   FIELD_PREP(OPE_PP_LTM_MN_Q2, ope_ltm_q2(w, dsw));
+	stripe->ltm.mn_h_phase = dc.phase_init;
+
+	stripe->ltm.ip_x = FIELD_PREP(OPE_PP_LTM_IP_INIT_CELLNUM, first / cell_x) |
+			   FIELD_PREP(OPE_PP_LTM_IP_INIT_D, first % cell_x);
+	stripe->ltm.ip_x_p = FIELD_PREP(OPE_PP_LTM_IP_INIT_P,
+					(first % cell_x) * (65536 / cell_x));
+
+	stripe->ltm.we_x_init = dc.conv_start * OPE_LTM_DC_NODE_BYTES;
+	stripe->ltm.we_width = dc.collect && dc.conv_end >= dc.conv_start ?
+			       (dc.conv_end - dc.conv_start + 1) * OPE_LTM_DC_NODE_BYTES : 0;
+}
+
+static bool ope_ltm_enabled(struct ope_ctx *ctx)
+{
+	return ctx->ope->ltm_dc &&
+	       !(ctx->config.ltm.header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE);
+}
+
+static void ope_ltm_load_lut(struct ope_dev *ope, unsigned int lut, const u32 *data,
+			     unsigned int n)
+{
+	ope_write_pp(ope, OPE_PP_LTM_DMI_LUT_CFG, lut);
+	ope_write_pp(ope, OPE_PP_LTM_DMI_CFG, OPE_PP_LTM_DMI_CFG_AUTO_LOAD_EN);
+	for (unsigned int i = 0; i < n; i++)
+		ope_write_pp(ope, OPE_PP_LTM_DMI_DATA, data[i]);
+}
+
+/* Compose the grid of the frame from the nodes of the stripes */
+static void ope_ltm_compose(struct ope_ctx *ctx)
+{
+	u8 *grid = ctx->ope->ltm_dc;
+
+	for (unsigned int i = 0; i < OPE_MAX_STRIPE; i++) {
+		const struct ope_stripe *stripe = &ctx->stripe[i];
+		u32 width = stripe->ltm.we_width, x = stripe->ltm.we_x_init;
+		const u8 *slot = grid + OPE_LTM_DC_SLOT(i);
+
+		if (!width || x + width > OPE_LTM_DC_STRIDE)
+			continue;
+		for (unsigned int r = 0; r < OPE_LTM_DC_NODES_Y; r++)
+			memcpy(grid + r * OPE_LTM_DC_STRIDE + x, slot + r * width, width);
+		if (ope_stripe_is_last(stripe))
+			break;
+	}
+}
+
+/* Every frame: the tables, with the grid of the previous frame, in the other bank */
+static void ope_prog_ltm(struct ope_ctx *ctx)
+{
+	static const unsigned int sizes[] = {
+		CAMSS_LTM_WT_SIZE, CAMSS_LTM_CURVE_SIZE, CAMSS_LTM_SCALE_SIZE,
+		CAMSS_LTM_MASK_SIZE, CAMSS_LTM_LCE_SIZE, CAMSS_LTM_LCE_SIZE,
+	};
+	struct camss_params_ltm *p = &ctx->config.ltm;
+	struct ope_dev *ope = ctx->ope;
+	const u32 *lut = p->lut;
+	u32 cfg;
+	u8 bank;
+
+	p->header.flags &= ~CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+
+	if (!ope_ltm_enabled(ctx)) {
+		ope_write_pp(ope, OPE_PP_LTM_MODULE_CFG, 0);
+		return;
+	}
+
+	cfg = OPE_PP_LTM_MODULE_CFG_EN | OPE_PP_LTM_MODULE_CFG_DC_COLLECT |
+	      FIELD_PREP(OPE_PP_LTM_MODULE_CFG_FLAGS, p->flags) |
+	      (ctx->ltm.ds_en ? OPE_PP_LTM_MODULE_CFG_DS_EN : 0) |
+	      (ctx->ltm_dc_valid ? OPE_PP_LTM_MODULE_CFG_DC_PROCESS : 0);
+
+	/* The DMI port only takes data with the module enabled */
+	ope_write_pp(ope, OPE_PP_LTM_MODULE_CFG, cfg);
+
+	bank = !ope->ltm_bank;
+	ope_write_pp(ope, OPE_PP_LTM_DMI_LUT_BANK_CFG, bank);
+	for (unsigned int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		ope_ltm_load_lut(ope, i + 1, lut, sizes[i]);
+		lut += sizes[i];
+	}
+	if (ctx->ltm_dc_valid)
+		ope_ltm_load_lut(ope, 7, ope->ltm_dc, OPE_LTM_DC_WORDS);
+	ope_write_pp(ope, OPE_PP_LTM_DMI_LUT_CFG, 0);
+	ope_write_pp(ope, OPE_PP_LTM_MODULE_LUT_BANK_CFG, bank);
+	ope->ltm_bank = bank;
+
+	ope_write_pp(ope, OPE_PP_LTM_RGB2Y_CFG,
+		     (p->rgb2y[0] & 0x3f) | (p->rgb2y[1] & 0x3f) << 8 |
+		     (p->rgb2y[2] & 0x3f) << 16 | (p->rgb2y[3] & 0x7f) << 24);
+	ope_write_pp(ope, OPE_PP_LTM_IP_7_CFG,
+		     (p->ip_cfg[0] & 0x3ff) | (p->ip_cfg[1] & 0x3ff) << 16);
+	ope_write_pp(ope, OPE_PP_LTM_IP_Y_CFG, ctx->ltm.ip_y);
+	ope_write_pp(ope, OPE_PP_LTM_IP_Y_P_CFG, ctx->ltm.ip_y_p);
+	ope_write_pp(ope, OPE_PP_LTM_IP_INV_X_CFG, ctx->ltm.ip_inv_x);
+	ope_write_pp(ope, OPE_PP_LTM_IP_INV_Y_CFG, ctx->ltm.ip_inv_y);
+	ope_write_pp(ope, OPE_PP_LTM_IP_CELLSIZE_CFG, ctx->ltm.ip_cellsize);
+	ope_write_pp(ope, OPE_PP_LTM_MN_V_CFG, ctx->ltm.mn_v);
+	ope_write_pp(ope, OPE_PP_LTM_MN_V_PHASE_CFG, ctx->ltm.mn_v_phase);
+}
+
+static void ope_prog_ltm_stripe(struct ope_ctx *ctx, const struct ope_stripe *stripe)
+{
+	struct ope_dev *ope = ctx->ope;
+	u32 c = OPE_WR_CLIENT_LTM_DC;
+	u32 cfg = ope_read_pp(ope, OPE_PP_LTM_MODULE_CFG);
+
+	if (!ope_ltm_enabled(ctx)) {
+		ope_write_wr(ope, OPE_BUS_WR_CLIENT_CFG(c), 0);
+		return;
+	}
+
+	cfg &= ~OPE_PP_LTM_MODULE_CFG_DC_COLLECT;
+	if (stripe->ltm.collect)
+		cfg |= OPE_PP_LTM_MODULE_CFG_DC_COLLECT;
+	ope_write_pp(ope, OPE_PP_LTM_MODULE_CFG, cfg);
+	ope_write_pp(ope, OPE_PP_LTM_DC_CFG, stripe->ltm.dc_cfg);
+	ope_write_pp(ope, OPE_PP_LTM_DS_SKIP_CFG, stripe->ltm.ds_skip);
+	ope_write_pp(ope, OPE_PP_LTM_DC_RANGE_CFG, stripe->ltm.dc_range);
+	ope_write_pp(ope, OPE_PP_LTM_IP_X_CFG, stripe->ltm.ip_x);
+	ope_write_pp(ope, OPE_PP_LTM_IP_X_P_CFG, stripe->ltm.ip_x_p);
+	ope_write_pp(ope, OPE_PP_LTM_MN_CFG, OPE_PP_LTM_MN_DS_EN_X | OPE_PP_LTM_MN_DS_EN_Y);
+	ope_write_pp(ope, OPE_PP_LTM_MN_IMAGE_SIZE_CFG, stripe->ltm.mn_size);
+	ope_write_pp(ope, OPE_PP_LTM_MN_H_CFG, stripe->ltm.mn_h);
+	ope_write_pp(ope, OPE_PP_LTM_MN_H_PHASE_CFG, stripe->ltm.mn_h_phase);
+
+	if (!stripe->ltm.we_width) {
+		ope_write_wr(ope, OPE_BUS_WR_CLIENT_CFG(c), 0);
+		return;
+	}
+
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_ADDR_IMAGE(c),
+		     ope->ltm_dc_addr + OPE_LTM_DC_SLOT(ope_stripe_index(ctx, stripe)));
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_IMAGE_CFG_0(c),
+		     OPE_LTM_DC_NODES_Y << 16 | stripe->ltm.we_width);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_IMAGE_CFG_1(c), 0);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_IMAGE_CFG_2(c), OPE_LTM_DC_STRIDE);
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_PACKER_CFG(c), OPE_PACKER_FMT_PLAIN_32);
+	/* frame mode: the stripes write their columns of one grid */
+	ope_write_wr(ope, OPE_BUS_WR_CLIENT_CFG(c),
+		     OPE_BUS_WR_CLIENT_CFG_EN | OPE_BUS_WR_CLIENT_CFG_AUTORECOVER |
+		     OPE_BUS_WR_CLIENT_CFG_MODE_FRAME);
+}
+
 static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 {
 	const struct ope_fmt_state *fi = &ctx->fmt_in;
@@ -991,6 +1339,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 
 	ctx->bpcabf_width = crop->width;
 	ctx->bpcabf_height = crop->height;
+	ope_ltm_frame_geometry(ctx, crop->width, crop->height);
 
 	dst_y = dst + compose->top * bpl;
 	dst_c = dst + bpl * fo->height + (compose->top / c_vsub) * c_stride;
@@ -1035,6 +1384,8 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 		};
 		ope_gen_stripe_ds(&stripe->dsc[OPE_DS_Y_DISP], first, width, height,
 				  y0, y1, out_h, h_scale, v_scale);
+		ope_ltm_stripe_geometry(ctx, stripe, crop->width, first, end,
+					starts[i], starts[i + 1], !i, last);
 		ope_gen_stripe_ds(&stripe->dsc[OPE_DS_C_DISP], first / c_hsub,
 				  width / c_hsub, height / c_vsub, c0, c1, out_h_c,
 				  h_scale, v_scale);
@@ -1841,6 +2192,7 @@ static void ope_glut_cache_invalidate(struct ope_dev *ope)
 	ope->bpcabf_bank = 0;
 	ope->asf_bank = 0;
 	ope->gtm_bank = 0;
+	ope->ltm_bank = 0;
 	ope->glut_bank[0].valid = false;
 	ope->glut_bank[1].valid = false;
 	ope->glut_cur_bank = 0;
@@ -1961,6 +2313,7 @@ static void ope_prog_stripe(struct ope_ctx *ctx, struct ope_stripe *stripe)
 	ope_prog_bpcabf_stripe(ctx, stripe);
 	ope_prog_wnr_stripe(ctx, stripe);
 	ope_prog_asf_stripe(ctx, stripe);
+	ope_prog_ltm_stripe(ctx, stripe);
 }
 
 static void ope_params_apply_wb(void *priv, const union camss_isp_params_block *block)
@@ -2029,6 +2382,13 @@ static void ope_params_apply_gtm(void *priv, const union camss_isp_params_block 
 	camss_isp_params_copy_block(&ctx->config.gtm, block, sizeof(ctx->config.gtm));
 }
 
+static void ope_params_apply_ltm(void *priv, const union camss_isp_params_block *block)
+{
+	struct ope_ctx *ctx = priv;
+
+	camss_isp_params_copy_block(&ctx->config.ltm, block, sizeof(ctx->config.ltm));
+}
+
 static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_WB_GAIN]       = { sizeof(struct camss_params_wb_gain) },
 	[CAMSS_PARAMS_CHROMA_ENHAN]  = { sizeof(struct camss_params_chroma_enhan) },
@@ -2038,6 +2398,7 @@ static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_WNR]           = { sizeof(struct camss_params_wnr) },
 	[CAMSS_PARAMS_ASF]           = { sizeof(struct camss_params_asf) },
 	[CAMSS_PARAMS_GTM]           = { sizeof(struct camss_params_gtm) },
+	[CAMSS_PARAMS_LTM]           = { sizeof(struct camss_params_ltm) },
 };
 
 static const camss_isp_params_handler_fn ope_params_handlers[] = {
@@ -2049,6 +2410,7 @@ static const camss_isp_params_handler_fn ope_params_handlers[] = {
 	[CAMSS_PARAMS_WNR]           = ope_params_apply_wnr,
 	[CAMSS_PARAMS_ASF]           = ope_params_apply_asf,
 	[CAMSS_PARAMS_GTM]           = ope_params_apply_gtm,
+	[CAMSS_PARAMS_LTM]           = ope_params_apply_ltm,
 };
 
 static struct vb2_v4l2_buffer *ope_queue_remove(struct ope_ctx *ctx,
@@ -2177,6 +2539,11 @@ static const struct ope_config ope_default_config = {
 		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
 				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
 	},
+	.ltm = {
+		.header.type = CAMSS_PARAMS_LTM,
+		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
+				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
+	},
 };
 
 static void ope_try_schedule(struct ope_ctx *ctx);
@@ -2250,6 +2617,11 @@ static void ope_job_finish(struct ope_ctx *ctx, enum vb2_buffer_state state)
 			dst->vb2_buf.timestamp = src->vb2_buf.timestamp;
 	}
 
+	/* The frame wrote the grid of the local tone mapping */
+	ctx->ltm_dc_valid = state == VB2_BUF_STATE_DONE && ope_ltm_enabled(ctx);
+	if (ctx->ltm_dc_valid)
+		ope_ltm_compose(ctx);
+
 	if (dst)
 		vb2_buffer_done(&dst->vb2_buf, state);
 	if (src)
@@ -2317,6 +2689,7 @@ static void ope_run_job(struct ope_ctx *ctx, bool ctx_changed)
 	ope_prog_wnr(ctx, ctx_changed);
 	ope_prog_asf(ctx, ctx_changed);
 	ope_prog_gtm(ctx, ctx_changed);
+	ope_prog_ltm(ctx);
 	ope_prog_wb(ctx, ctx_changed);
 	ope_prog_bayer2rgb(ctx, ctx_changed);
 	ope_prog_color_correct(ctx, ctx_changed);
@@ -2809,6 +3182,7 @@ static int ope_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (idx == OPE_QUEUE_FRAME_IN) {
 		ctx->fmt_in.sequence = 0;
 		ctx->started = true;
+		ctx->ltm_dc_valid = false;
 		ope_adjust_power(ctx->ope);
 		__ope_irq_init(ctx->ope);
 	}
@@ -4556,6 +4930,10 @@ static int ope_probe(struct platform_device *pdev)
 		ret = dev_err_probe(dev, ret, "Failed to set DMA mask\n");
 		goto err_free;
 	}
+
+	/* Grid of the local tone mapping, without it the module stays off */
+	ope->ltm_dc = dmam_alloc_coherent(dev, OPE_LTM_DC_BUF_SIZE, &ope->ltm_dc_addr,
+					  GFP_KERNEL);
 
 	ret = ope_init_power(ope);
 	if (ret) {
