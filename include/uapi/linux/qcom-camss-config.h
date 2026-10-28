@@ -664,6 +664,41 @@ struct camss_stats_tfe {
 	__u32 _reserved[10];
 };
 
+/* Statistics of the OPE (V4L2_META_FMT_QCOM_OPE_STATS) */
+#define CAMSS_STATS_RS_COLS		8
+#define CAMSS_STATS_RS_MAX_ROWS		256
+
+#define CAMSS_STATS_FL_RS		(1U << 0)
+
+/**
+ * struct camss_stats_ope - Statistics of a frame computed by the OPE
+ *
+ * The row sums: the frame split in @rs_rows rows of 8 regions, centred, each
+ * region the sum of the luma of its pixels shifted right by @rs_shift. The
+ * flicker of the lights shows as bands along the rows.
+ *
+ * @rs:               sums of the regions, row-major
+ * @flags:            valid sections, CAMSS_STATS_FL_*
+ * @sequence:         frame sequence number, as the output buffers of the OPE
+ * @rs_x, @rs_y:      top left corner of the regions, in pixels of the input
+ * @rs_region_width, @rs_region_height: size of a region, in pixels
+ * @rs_rows:          rows of regions in @rs
+ * @rs_shift:         right shift of the sums
+ * @_reserved:        reserved, zero
+ */
+struct camss_stats_ope {
+	__u16 rs[CAMSS_STATS_RS_MAX_ROWS][CAMSS_STATS_RS_COLS];
+	__u32 flags;
+	__u32 sequence;
+	__u16 rs_x;
+	__u16 rs_y;
+	__u16 rs_region_width;
+	__u16 rs_region_height;
+	__u16 rs_rows;
+	__u16 rs_shift;
+	__u32 _reserved[11];
+};
+
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
 	sizeof(struct camss_params_lsc)
 
