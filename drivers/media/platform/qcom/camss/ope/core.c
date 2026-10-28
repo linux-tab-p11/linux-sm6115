@@ -426,6 +426,11 @@ struct ope_fmt_state {
 #define OPE_RS_SLOT(i)				(((i) + 2) * SZ_4K)
 #define OPE_RS_BUF_SIZE				OPE_RS_SLOT(OPE_MAX_STRIPE)
 
+#define OPE_PP_CSMCE_BASE			0x1400
+#define OPE_PP_CSMCE_MODULE_CFG			(OPE_PP_CSMCE_BASE + 0x60)
+#define		OPE_PP_CSMCE_MODULE_CFG_EN		BIT(0)
+#define OPE_PP_CSMCE_CFG(n)			(OPE_PP_CSMCE_BASE + 0x64 + 4 * (n))
+
 #define OPE_PP_GTM_BASE				0x0c00
 #define OPE_PP_GTM_DMI_CFG				(OPE_PP_GTM_BASE + 0x08)
 #define		OPE_PP_GTM_DMI_CFG_AUTO_LOAD_EN		BIT(20)
@@ -787,6 +792,7 @@ struct ope_config {
 	struct camss_params_asf			asf;
 	struct camss_params_gtm			gtm;
 	struct camss_params_ltm			ltm;
+	struct camss_params_csmce		csmce;
 	struct ope_params_demo			demo;
 };
 
@@ -2181,6 +2187,28 @@ static void ope_gtm_load_lut(struct ope_dev *ope, const u16 *gain, u8 bank)
 	ope_write_pp(ope, OPE_PP_GTM_DMI_LUT_CFG, 0);
 }
 
+static void ope_prog_csmce(struct ope_ctx *ctx, bool force)
+{
+	struct camss_params_csmce *p = &ctx->config.csmce;
+	bool enable = !(p->header.flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE);
+	bool dirty = p->header.flags & CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+	struct ope_dev *ope = ctx->ope;
+
+	if (!force && !dirty)
+		return;
+
+	p->header.flags &= ~CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY;
+
+	if (!enable) {
+		ope_write_pp(ope, OPE_PP_CSMCE_MODULE_CFG, 0);
+		return;
+	}
+
+	for (unsigned int i = 0; i < CAMSS_CSMCE_REGS; i++)
+		ope_write_pp(ope, OPE_PP_CSMCE_CFG(i), p->cfg[i]);
+	ope_write_pp(ope, OPE_PP_CSMCE_MODULE_CFG, OPE_PP_CSMCE_MODULE_CFG_EN);
+}
+
 static void ope_prog_gtm(struct ope_ctx *ctx, bool force)
 {
 	struct camss_params_gtm *p = &ctx->config.gtm;
@@ -2555,6 +2583,13 @@ static void ope_params_apply_gtm(void *priv, const union camss_isp_params_block 
 	camss_isp_params_copy_block(&ctx->config.gtm, block, sizeof(ctx->config.gtm));
 }
 
+static void ope_params_apply_csmce(void *priv, const union camss_isp_params_block *block)
+{
+	struct ope_ctx *ctx = priv;
+
+	camss_isp_params_copy_block(&ctx->config.csmce, block, sizeof(ctx->config.csmce));
+}
+
 static void ope_params_apply_ltm(void *priv, const union camss_isp_params_block *block)
 {
 	struct ope_ctx *ctx = priv;
@@ -2572,6 +2607,7 @@ static const struct v4l2_isp_params_block_type_info ope_params_type_info[] = {
 	[CAMSS_PARAMS_ASF]           = { sizeof(struct camss_params_asf) },
 	[CAMSS_PARAMS_GTM]           = { sizeof(struct camss_params_gtm) },
 	[CAMSS_PARAMS_LTM]           = { sizeof(struct camss_params_ltm) },
+	[CAMSS_PARAMS_CSMCE]         = { sizeof(struct camss_params_csmce) },
 };
 
 static const camss_isp_params_handler_fn ope_params_handlers[] = {
@@ -2584,6 +2620,7 @@ static const camss_isp_params_handler_fn ope_params_handlers[] = {
 	[CAMSS_PARAMS_ASF]           = ope_params_apply_asf,
 	[CAMSS_PARAMS_GTM]           = ope_params_apply_gtm,
 	[CAMSS_PARAMS_LTM]           = ope_params_apply_ltm,
+	[CAMSS_PARAMS_CSMCE]         = ope_params_apply_csmce,
 };
 
 static struct vb2_v4l2_buffer *ope_queue_remove(struct ope_ctx *ctx,
@@ -2714,6 +2751,11 @@ static const struct ope_config ope_default_config = {
 	},
 	.ltm = {
 		.header.type = CAMSS_PARAMS_LTM,
+		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
+				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
+	},
+	.csmce = {
+		.header.type = CAMSS_PARAMS_CSMCE,
 		.header.flags = V4L2_ISP_PARAMS_FL_BLOCK_DISABLE |
 				CAMSS_ISP_PARAMS_FL_BLOCK_DIRTY,
 	},
@@ -2873,6 +2915,7 @@ static void ope_run_job(struct ope_ctx *ctx, bool ctx_changed)
 	ope_prog_asf(ctx, ctx_changed);
 	ope_prog_gtm(ctx, ctx_changed);
 	ope_prog_ltm(ctx);
+	ope_prog_csmce(ctx, ctx_changed);
 	ope_prog_wb(ctx, ctx_changed);
 	ope_prog_bayer2rgb(ctx, ctx_changed);
 	ope_prog_color_correct(ctx, ctx_changed);
