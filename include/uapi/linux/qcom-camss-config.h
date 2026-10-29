@@ -598,11 +598,15 @@ struct camss_params_csmce {
 #define CAMSS_STATS_BAF_GRID_WIDTH	6
 #define CAMSS_STATS_BAF_GRID_HEIGHT	6
 #define CAMSS_STATS_BAF_REGIONS		(CAMSS_STATS_BAF_GRID_WIDTH * CAMSS_STATS_BAF_GRID_HEIGHT)
+#define CAMSS_STATS_TL_GRID_WIDTH	32
+#define CAMSS_STATS_TL_GRID_HEIGHT	24
+#define CAMSS_STATS_TL_REGIONS		(CAMSS_STATS_TL_GRID_WIDTH * CAMSS_STATS_TL_GRID_HEIGHT)
 
 #define CAMSS_STATS_FL_BHIST		(1U << 0)
 #define CAMSS_STATS_FL_AEC_BG		(1U << 1)
 #define CAMSS_STATS_FL_AWB_BG		(1U << 2)
 #define CAMSS_STATS_FL_BAF		(1U << 3)
+#define CAMSS_STATS_FL_TL_BG		(1U << 4)
 
 /**
  * struct camss_stats_bg_region - Bayer grid region
@@ -646,10 +650,12 @@ struct camss_stats_baf_region {
  * The TFE writes the statistics of each frame of its pixel path: a
  * histogram of the Bayer pixels, and two grids of 16x16 regions of the
  * pixel sums of each Bayer channel (one for the exposure, one for the white
- * balance) over the centre of the frame, and a grid of focus statistics.
+ * balance) over the centre of the frame, a grid of focus statistics, and a
+ * finer grid of the Bayer channels over the whole frame for the correction of
+ * the residual colour shading (tintless).
  * The write engines align their
  * addresses down to 4096 bytes: the sections start at multiples of it, and
- * the header comes last.
+ * the header follows the first four sections, the tintless grid the header.
  *
  * @bhist:           histogram of the Bayer pixels, 1024 bins
  * @aec_bg:          grid of the exposure, row-major
@@ -664,7 +670,13 @@ struct camss_stats_baf_region {
  * @bg_region_width, @bg_region_height: size of a region, in pixels
  * @baf_x, @baf_y:   top left corner of the focus grid, in pixels
  * @baf_region_width, @baf_region_height: size of a focus region, in pixels
+ * @tl_x, @tl_y:     top left corner of the tintless grid, in pixels
+ * @tl_region_width, @tl_region_height: size of a tintless region, in pixels
  * @_reserved:       reserved, zero
+ * @_pad3:           padding to the next 4096 bytes
+ * @tl_bg:           grid of 32x24 regions of the Bayer channels over the
+ *                   whole frame, as @aec_bg, row-major; the pixels above a
+ *                   threshold close to the saturation are left out
  */
 struct camss_stats_tfe {
 	__u32 bhist[CAMSS_STATS_BHIST_BINS];
@@ -684,7 +696,13 @@ struct camss_stats_tfe {
 	__u16 baf_y;
 	__u16 baf_region_width;
 	__u16 baf_region_height;
-	__u32 _reserved[10];
+	__u16 tl_x;
+	__u16 tl_y;
+	__u16 tl_region_width;
+	__u16 tl_region_height;
+	__u32 _reserved[8];
+	__u8 _pad3[4096 - 64];
+	struct camss_stats_bg_region tl_bg[CAMSS_STATS_TL_REGIONS];
 };
 
 /* Statistics of the OPE (V4L2_META_FMT_QCOM_OPE_STATS) */
