@@ -121,6 +121,8 @@ struct camss_resources {
 	const unsigned int vfe_num;
 };
 
+#define CAMSS_MAX_STREAM_REFS 16
+
 struct camss {
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
@@ -138,6 +140,12 @@ struct camss {
 	struct device_link *genpd_link;
 	struct icc_path *icc_path[ICC_SM8250_COUNT];
 	const struct camss_resources *res;
+	/* Users of the subdevs shared by more than one video node */
+	struct mutex stream_lock;
+	struct {
+		struct v4l2_subdev *sd;
+		unsigned int count;
+	} stream_refs[CAMSS_MAX_STREAM_REFS];
 };
 
 struct camss_camera_interface {
