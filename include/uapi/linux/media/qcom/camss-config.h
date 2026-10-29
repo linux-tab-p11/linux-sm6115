@@ -47,6 +47,8 @@
  *	(CLC_LTM 1.5), &struct camss_params_ltm_v1_5
  * @CAMSS_PARAMS_CSMCE_V1_1: chroma suppression and memory colour enhancement
  *	(CLC_CSMCE 1.1), &struct camss_params_csmce_v1_1
+ * @CAMSS_PARAMS_PDAF: phase detection pixels taken by the CAMIF of the TFE,
+ *	&struct camss_params_pdaf
  */
 enum camss_params_block_type {
 	CAMSS_PARAMS_WB_GAIN_V1_4 = 1,
@@ -60,6 +62,7 @@ enum camss_params_block_type {
 	CAMSS_PARAMS_GTM_V1_2 = 9,
 	CAMSS_PARAMS_LTM_V1_5 = 10,
 	CAMSS_PARAMS_CSMCE_V1_1 = 11,
+	CAMSS_PARAMS_PDAF = 12,
 };
 
 /* Number of entries in each CLC_GLUT 1.5 channel curve. */
@@ -271,6 +274,37 @@ struct camss_params_lsc_v3_5 {
 	__u16 black_level;
 	__u16 _pad[3];
 	__u16 gain[4][CAMSS_LSC_MESH_SIZE_V3_5];
+} __attribute__((aligned(8)));
+
+/**
+ * struct camss_params_pdaf - phase detection pixels of the TFE
+ *
+ * The CAMIF of the pixel path can pick the phase detection (PD) pixels out
+ * of the Bayer frame: inside a window, it keeps the lines and the pixels set
+ * in two patterns that repeat every 16 lines and 16 pixels (bit 0 is the
+ * first line, or pixel, of each period). The kept pixels go to the RDI2
+ * output when that is set to the 16-bit format V4L2_PIX_FMT_Y16 of size
+ * (kept pixels per line) x (kept lines), one sample per pixel, 10 bits in the
+ * low bits.
+ *
+ * @header:        block header; @header.type = CAMSS_PARAMS_PDAF
+ * @x_first:       first pixel of the window
+ * @x_last:        last pixel of the window
+ * @y_first:       first line of the window
+ * @y_last:        last line of the window
+ * @line_pattern:  lines to keep in each period of 16
+ * @pixel_pattern: pixels to keep in each period of 16
+ * @_pad:          padding for 64-bit alignment, must be zero
+ */
+struct camss_params_pdaf {
+	struct v4l2_isp_block_header header;
+	__u16 x_first;
+	__u16 x_last;
+	__u16 y_first;
+	__u16 y_last;
+	__u16 line_pattern;
+	__u16 pixel_pattern;
+	__u16 _pad[2];
 } __attribute__((aligned(8)));
 
 /* Entries of the noise curve of the adaptive Bayer filter */
@@ -758,7 +792,8 @@ struct camss_stats_ope {
 };
 
 #define CAMSS_PARAMS_TFE_MAX_PAYLOAD		\
-	sizeof(struct camss_params_lsc_v3_5)
+	(sizeof(struct camss_params_lsc_v3_5)	+\
+	 sizeof(struct camss_params_pdaf))
 
 #define CAMSS_PARAMS_OPE_MAX_PAYLOAD			\
 	(sizeof(struct camss_params_wb_gain_v1_4)	+\
