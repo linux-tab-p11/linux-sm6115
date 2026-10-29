@@ -176,6 +176,16 @@ static void vfe_global_reset(struct vfe_device *vfe)
 	writel(TFE_GLOBAL_RESET_CMD_CORE, vfe->base + TFE_GLOBAL_RESET_CMD);
 }
 
+/*
+ * A violation of the RDI2 client while it stops is expected when it takes the
+ * PD pixels and the pixel path keeps streaming (see vfe_wm_stop()).
+ */
+static bool vfe_340_expected_violation(struct vfe_device *vfe, u32 clients)
+{
+	return clients == BIT(TFE_CLI_RDI2) &&
+	       vfe->line[VFE_LINE_RDI2].output.state != VFE_OUTPUT_ON;
+}
+
 static irqreturn_t vfe_isr(int irq, void *dev)
 {
 	struct vfe_device *vfe = dev;
@@ -218,13 +228,25 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 			dev_err_ratelimited(vfe->camss->dev, "VFE%u: Bad config violation",
 					    vfe->id);
 
-		if (bus_status & TFE_BUS_IRQ_MASK_0_VIOL)
-			dev_err_ratelimited(vfe->camss->dev, "VFE%u: Input data violation",
-					    vfe->id);
+		if (bus_status & TFE_BUS_IRQ_MASK_0_VIOL) {
+			status = readl_relaxed(vfe->base + TFE_BUS_VIOLATION_STATUS);
+			if (vfe_340_expected_violation(vfe, status))
+				dev_dbg(vfe->camss->dev, "VFE%u: Input data violation (clients %#x) while stopping\n",
+					vfe->id, status);
+			else
+				dev_err_ratelimited(vfe->camss->dev, "VFE%u: Input data violation (clients %#x)\n",
+						    vfe->id, status);
+		}
 
-		if (bus_status & TFE_BUS_IRQ_MASK_0_IMG_VIOL)
-			dev_err_ratelimited(vfe->camss->dev, "VFE%u: Image size violation",
-					    vfe->id);
+		if (bus_status & TFE_BUS_IRQ_MASK_0_IMG_VIOL) {
+			status = readl_relaxed(vfe->base + TFE_BUS_IMAGE_SZ_VIOLATION_STATUS);
+			if (vfe_340_expected_violation(vfe, status))
+				dev_dbg(vfe->camss->dev, "VFE%u: Image size violation (clients %#x) while stopping\n",
+					vfe->id, status);
+			else
+				dev_err_ratelimited(vfe->camss->dev, "VFE%u: Image size violation (clients %#x)\n",
+						    vfe->id, status);
+		}
 	}
 
 	status = readl_relaxed(vfe->base + TFE_BUS_OVERFLOW_STATUS);
@@ -287,6 +309,52 @@ static u32 vfe_packer_format(struct vfe_device *vfe, u32 pixelformat)
 	}
 }
 
+/*
+ * RDI2 can take the phase detection pixels that the CAMIF of the pixel path
+ * picks out of the frame (bus client 9, "RDI2/PDAF"), when its output is set
+ * to Y16. The selection itself is a parameter block (vfe_340_params_pdaf()).
+ */
+#define TFE_CORE_CFG_0					(0x024)
+#define		TFE_CORE_CFG_0_RDI2_SRC_CSID	BIT(2)
+#define		TFE_BUS_PACKER_CFG_FMT_PLAIN16_10	0x15
+
+static bool vfe_rdi2_pdaf(struct vfe_line *line)
+{
+	return line->id == VFE_LINE_RDI2 &&
+	       line->video_out.active_fmt.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_Y16;
+}
+
+static void tfe_pdaf_start(struct vfe_device *vfe, u8 client,
+			   struct v4l2_pix_format_mplane *pix)
+{
+	u32 stride = pix->plane_fmt[0].bytesperline;
+	u32 v;
+
+	v = readl_relaxed(vfe->base + TFE_CORE_CFG_0);
+	writel_relaxed(v & ~TFE_CORE_CFG_0_RDI2_SRC_CSID, vfe->base + TFE_CORE_CFG_0);
+
+	/* Line based, like the Bayer client */
+	writel_relaxed(pix->width | pix->height << 16,
+		       vfe->base + TFE_BUS_IMAGE_CFG_0(client));
+	writel_relaxed(0u, vfe->base + TFE_BUS_IMAGE_CFG_1(client));
+	writel_relaxed(stride, vfe->base + TFE_BUS_IMAGE_CFG_2(client));
+	writel_relaxed(stride * pix->height, vfe->base + TFE_BUS_FRAME_INCR(client));
+	writel_relaxed(TFE_BUS_PACKER_CFG_FMT_PLAIN16_10,
+		       vfe->base + TFE_BUS_PACKER_CFG(client));
+
+	vfe_340_params_pdaf(vfe, true);
+}
+
+static void tfe_pdaf_stop(struct vfe_device *vfe)
+{
+	u32 v;
+
+	vfe_340_params_pdaf(vfe, false);
+
+	v = readl_relaxed(vfe->base + TFE_CORE_CFG_0);
+	writel_relaxed(v | TFE_CORE_CFG_0_RDI2_SRC_CSID, vfe->base + TFE_CORE_CFG_0);
+}
+
 static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 {
 	struct v4l2_pix_format_mplane *pix = &line->video_out.active_fmt.fmt.pix_mp;
@@ -320,6 +388,8 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 		/* ISP parameters and statistics of the pixel path */
 		vfe_340_params_start(vfe);
 		vfe_340_stats_start(vfe);
+	} else if (vfe_rdi2_pdaf(line)) {
+		tfe_pdaf_start(vfe, client, pix);
 	} else { /* RDI - Frame based */
 		writel_relaxed(TFE_BUS_IMAGE_CFG_0_DEFAULT,
 			       vfe->base + TFE_BUS_IMAGE_CFG_0(client));
@@ -350,6 +420,14 @@ static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
 {
 	u8 client = tfe_wm_client_map[wm];
 
+	/*
+	 * PD pixels: stop the CAMIF output too. If the pixel path keeps
+	 * streaming, the PD frame in flight ends in a violation of the client,
+	 * which the interrupt handler ignores (vfe_340_expected_violation()).
+	 */
+	if (client == TFE_CLI_RDI2 &&
+	    (readl_relaxed(vfe->base + TFE_CORE_CFG_0) & TFE_CORE_CFG_0_RDI2_SRC_CSID) == 0)
+		tfe_pdaf_stop(vfe);
 	writel(0, vfe->base + TFE_BUS_CLIENT_CFG(client));
 	if (client == TFE_CLI_BAYER)
 		vfe_340_stats_stop(vfe);
