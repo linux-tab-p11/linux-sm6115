@@ -6,8 +6,9 @@
  *
  * A META_CAPTURE video node per TFE returns the statistics of each frame of
  * the pixel path (V4L2_META_FMT_QCOM_ISP_STATS, &struct camss_stats_tfe):
- * the Bayer histogram (BHist) and the exposure and white balance Bayer grids
- * (AEC BG, AWB BG). The write engines of the three modules store them right
+ * the Bayer histogram (BHist), the exposure and white balance Bayer grids
+ * (AEC BG, AWB BG), the focus statistics (BF) and the fine Bayer grid of the
+ * tintless correction (TL BG). The write engines of the modules store them right
  * into the buffer, at the offsets of their sections; the driver fills the
  * header when both groups of statistics of the frame are done.
  */
@@ -51,6 +52,26 @@
 #define		TFE_BG_REGION_HEIGHT		GENMASK(31, 23)
 #define TFE_BG_THRESHOLD_CFG(b, n)	((b) + 0x14 + 4 * (n))
 #define		TFE_BG_THRESHOLD_MAX		0x00ff00ff
+
+/*
+ * Bayer grid of the tintless correction (CLC_STATS_TINTLESS_BG). Unlike the
+ * AEC and AWB grids it takes the corner in pixels and up to 32x32 regions.
+ */
+#define TFE_TL_BG_MODULE_CFG		0x1e60
+#define		TFE_TL_BG_MODULE_CFG_EN		BIT(0)
+#define TFE_TL_BG_ROI_CFG		0x1e68
+#define		TFE_TL_BG_ROI_X			GENMASK(12, 1)
+#define		TFE_TL_BG_ROI_Y			GENMASK(28, 17)
+#define TFE_TL_BG_GRID_CFG		0x1e6c
+#define		TFE_TL_BG_GRID_REGIONS_X	GENMASK(4, 0)
+#define		TFE_TL_BG_GRID_REGIONS_Y	GENMASK(20, 16)
+#define TFE_TL_BG_REGION_CFG		0x1e70
+#define		TFE_TL_BG_REGION_WIDTH		GENMASK(8, 0)
+#define		TFE_TL_BG_REGION_HEIGHT		GENMASK(24, 16)
+#define TFE_TL_BG_THRESHOLD_CFG(n)	(0x1e74 + 4 * (n))
+/* Leave out the pixels close to the saturation, at 8 bits */
+#define		TFE_TL_BG_THRESHOLD		0x00f000f0
+#define TFE_TL_BG_CFG			0x1e7c
 
 /* Write engines of the statistics */
 /*
@@ -145,13 +166,14 @@ static const struct {
 #define TFE_BUS_FRAMEDROP_CFG_0(c)	BUS_REG(0x238 + (c) * 0x100)
 #define TFE_BUS_FRAMEDROP_CFG_1(c)	BUS_REG(0x23c + (c) * 0x100)
 
+#define TFE_CLI_STATS_TL_BG		2
 #define TFE_CLI_STATS_BHIST		3
 #define TFE_CLI_STATS_AWB_BG		4
 #define TFE_CLI_STATS_AEC_BG		5
 #define TFE_CLI_STATS_BAF		6
 
 /* Write engine groups that end a frame of statistics */
-#define TFE_STATS_GROUP_HDR		BIT(2)	/* BHist */
+#define TFE_STATS_GROUP_HDR		BIT(2)	/* BHist, TL BG */
 #define TFE_STATS_GROUP_BG		BIT(3)	/* AEC BG, AWB BG */
 #define TFE_STATS_GROUP_BAF		BIT(4)
 #define TFE_STATS_GROUPS		(TFE_STATS_GROUP_HDR | TFE_STATS_GROUP_BG | \
@@ -164,6 +186,7 @@ static_assert(offsetof(struct camss_stats_tfe, bhist) % 4096 == 0);
 static_assert(offsetof(struct camss_stats_tfe, aec_bg) % 4096 == 0);
 static_assert(offsetof(struct camss_stats_tfe, awb_bg) % 4096 == 0);
 static_assert(offsetof(struct camss_stats_tfe, baf) % 4096 == 0);
+static_assert(offsetof(struct camss_stats_tfe, tl_bg) % 4096 == 0);
 
 struct tfe_stats_buffer {
 	struct vb2_v4l2_buffer vb;
@@ -188,6 +211,7 @@ struct tfe_stats {
 	/* Geometry of the grids */
 	u16 bg_x, bg_y, bg_width, bg_height;
 	u16 baf_x, baf_y, baf_width, baf_height;
+	u16 tl_x, tl_y, tl_width, tl_height;
 
 	/* Where the statistics go without a buffer */
 	void *scratch;
@@ -225,6 +249,8 @@ static void tfe_stats_set_addr(struct vfe_device *vfe, dma_addr_t addr)
 		       vfe->base + TFE_BUS_IMAGE_ADDR(TFE_CLI_STATS_AWB_BG));
 	writel_relaxed(addr + offsetof(struct camss_stats_tfe, baf),
 		       vfe->base + TFE_BUS_IMAGE_ADDR(TFE_CLI_STATS_BAF));
+	writel_relaxed(addr + offsetof(struct camss_stats_tfe, tl_bg),
+		       vfe->base + TFE_BUS_IMAGE_ADDR(TFE_CLI_STATS_TL_BG));
 }
 
 static struct tfe_stats_buffer *tfe_stats_take(struct tfe_stats *stats)
@@ -263,6 +289,23 @@ static void tfe_stats_bg_program(struct vfe_device *vfe, u32 base, struct tfe_st
 	writel_relaxed(TFE_BG_THRESHOLD_MAX, vfe->base + TFE_BG_THRESHOLD_CFG(base, 0));
 	writel_relaxed(TFE_BG_THRESHOLD_MAX, vfe->base + TFE_BG_THRESHOLD_CFG(base, 1));
 	writel_relaxed(TFE_BG_MODULE_CFG_EN, vfe->base + TFE_BG_MODULE_CFG(base));
+}
+
+static void tfe_stats_tl_bg_program(struct vfe_device *vfe, struct tfe_stats *stats)
+{
+	writel_relaxed(0, vfe->base + TFE_TL_BG_CFG);
+	writel_relaxed(FIELD_PREP(TFE_TL_BG_ROI_X, stats->tl_x / 2) |
+		       FIELD_PREP(TFE_TL_BG_ROI_Y, stats->tl_y / 2),
+		       vfe->base + TFE_TL_BG_ROI_CFG);
+	writel_relaxed(FIELD_PREP(TFE_TL_BG_GRID_REGIONS_X, CAMSS_STATS_TL_GRID_WIDTH - 1) |
+		       FIELD_PREP(TFE_TL_BG_GRID_REGIONS_Y, CAMSS_STATS_TL_GRID_HEIGHT - 1),
+		       vfe->base + TFE_TL_BG_GRID_CFG);
+	writel_relaxed(FIELD_PREP(TFE_TL_BG_REGION_WIDTH, stats->tl_width - 1) |
+		       FIELD_PREP(TFE_TL_BG_REGION_HEIGHT, stats->tl_height - 1),
+		       vfe->base + TFE_TL_BG_REGION_CFG);
+	writel_relaxed(TFE_TL_BG_THRESHOLD, vfe->base + TFE_TL_BG_THRESHOLD_CFG(0));
+	writel_relaxed(TFE_TL_BG_THRESHOLD, vfe->base + TFE_TL_BG_THRESHOLD_CFG(1));
+	writel_relaxed(TFE_TL_BG_MODULE_CFG_EN, vfe->base + TFE_TL_BG_MODULE_CFG);
 }
 
 static void tfe_stats_baf_program(struct vfe_device *vfe, struct tfe_stats *stats)
@@ -333,6 +376,13 @@ void vfe_340_stats_start(struct vfe_device *vfe)
 			     ((h - stats->baf_height * CAMSS_STATS_BAF_GRID_HEIGHT) / 2) & ~1U);
 	tfe_stats_baf_program(vfe, stats);
 
+	/* Tintless grid over the whole frame, regions of even sizes */
+	stats->tl_width = clamp_t(unsigned int, (w / CAMSS_STATS_TL_GRID_WIDTH) & ~1U, 10, 512);
+	stats->tl_height = clamp_t(unsigned int, (h / CAMSS_STATS_TL_GRID_HEIGHT) & ~1U, 2, 512);
+	stats->tl_x = ((w - stats->tl_width * CAMSS_STATS_TL_GRID_WIDTH) / 2) & ~1U;
+	stats->tl_y = ((h - stats->tl_height * CAMSS_STATS_TL_GRID_HEIGHT) / 2) & ~1U;
+	tfe_stats_tl_bg_program(vfe, stats);
+
 	writel_relaxed(0, vfe->base + TFE_BHIST_ROI_CFG_0);
 	writel_relaxed(FIELD_PREP(TFE_BHIST_ROI_HALF_WIDTH, w / 2 - 1) |
 		       FIELD_PREP(TFE_BHIST_ROI_HALF_HEIGHT, h / 2 - 1),
@@ -353,6 +403,8 @@ void vfe_340_stats_start(struct vfe_device *vfe)
 			       sizeof_field(struct camss_stats_tfe, awb_bg));
 	tfe_stats_client_start(vfe, TFE_CLI_STATS_BAF,
 			       sizeof_field(struct camss_stats_tfe, baf));
+	tfe_stats_client_start(vfe, TFE_CLI_STATS_TL_BG,
+			       sizeof_field(struct camss_stats_tfe, tl_bg));
 }
 
 static void tfe_stats_return(struct tfe_stats_buffer *buf, enum vb2_buffer_state state)
@@ -378,6 +430,8 @@ void vfe_340_stats_stop(struct vfe_device *vfe)
 	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_AEC_BG));
 	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_AWB_BG));
 	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_BAF));
+	writel_relaxed(0, vfe->base + TFE_BUS_CLIENT_CFG(TFE_CLI_STATS_TL_BG));
+	writel_relaxed(0, vfe->base + TFE_TL_BG_MODULE_CFG);
 	writel_relaxed(0, vfe->base + TFE_BAF_MODULE_CFG);
 	writel_relaxed(0, vfe->base + TFE_BHIST_MODULE_CFG);
 	writel_relaxed(0, vfe->base + TFE_BG_MODULE_CFG(TFE_AEC_BG_BASE));
@@ -426,7 +480,8 @@ void vfe_340_stats_frame_done(struct vfe_device *vfe, u32 groups)
 		data = vb2_plane_vaddr(&done->vb.vb2_buf, 0);
 		/* The first frame starts before the modules take their settings */
 		data->flags = stats->sequence ? CAMSS_STATS_FL_BHIST | CAMSS_STATS_FL_AEC_BG |
-						CAMSS_STATS_FL_AWB_BG | CAMSS_STATS_FL_BAF : 0;
+						CAMSS_STATS_FL_AWB_BG | CAMSS_STATS_FL_BAF |
+						CAMSS_STATS_FL_TL_BG : 0;
 		data->sequence = stats->sequence;
 		data->bg_x = stats->bg_x;
 		data->bg_y = stats->bg_y;
@@ -436,6 +491,10 @@ void vfe_340_stats_frame_done(struct vfe_device *vfe, u32 groups)
 		data->baf_y = stats->baf_y;
 		data->baf_region_width = stats->baf_width;
 		data->baf_region_height = stats->baf_height;
+		data->tl_x = stats->tl_x;
+		data->tl_y = stats->tl_y;
+		data->tl_region_width = stats->tl_width;
+		data->tl_region_height = stats->tl_height;
 		done->vb.sequence = stats->sequence;
 		done->vb.vb2_buf.timestamp = ktime_get_ns();
 		vb2_set_plane_payload(&done->vb.vb2_buf, 0, TFE_STATS_BUF_SIZE);
