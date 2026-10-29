@@ -59,6 +59,22 @@
 #define TFE_LSC_PEDESTAL_CFG(n)		(0x1880 + 4 * (n))
 #define		TFE_LSC_PEDESTAL_CFG_VAL	GENMASK(31, 20)
 
+/* Phase detection pixels taken by the CAMIF of the pixel path */
+#define TFE_CAMIF_MODULE_CFG		0x260
+#define		TFE_CAMIF_MODULE_CFG_PDAF_OUT	BIT(9)
+#define		TFE_CAMIF_MODULE_CFG_PDAF_EN	BIT(13)
+#define TFE_CAMIF_PDAF_CROP_W		0x268
+#define TFE_CAMIF_PDAF_CROP_H		0x26c
+#define		TFE_CAMIF_PDAF_CROP_FIRST	GENMASK(12, 0)
+#define		TFE_CAMIF_PDAF_CROP_LAST	GENMASK(28, 16)
+#define TFE_CAMIF_LINE_SKIP		0x270
+#define TFE_CAMIF_PIXEL_SKIP		0x274
+#define TFE_CAMIF_PERIOD		0x278
+#define		TFE_CAMIF_PERIOD_LINE		GENMASK(4, 0)
+#define		TFE_CAMIF_PERIOD_PIXEL		GENMASK(12, 8)
+/* The only period that works (CamX doesn't use others either) */
+#define TFE_CAMIF_PDAF_PERIOD		16
+
 /* The mesh has 16x12 blocks between its 17x13 nodes */
 #define TFE_LSC_BLOCKS_X		(CAMSS_LSC_MESH_WIDTH - 1)
 #define TFE_LSC_BLOCKS_Y		(CAMSS_LSC_MESH_HEIGHT - 1)
@@ -91,6 +107,11 @@ struct tfe_params {
 	bool lsc_enable;
 	u8 lsc_bank;
 	bool lsc_bank_pending;
+
+	struct camss_params_pdaf pdaf;
+	bool pdaf_valid;
+	bool pdaf_enable;
+	bool pdaf_active;	/* RDI2 streams the PD pixels */
 };
 
 static struct tfe_params *tfe_params(struct vfe_device *vfe)
@@ -256,6 +277,57 @@ static void tfe_lsc_program(struct vfe_device *vfe, struct tfe_params *params,
 	writel(bank, vfe->base + TFE_LSC_MODULE_LUT_BANK_CFG);
 }
 
+/*
+ * Program the PD pixel selection of the CAMIF. With vfe->output_lock held and
+ * the TFE powered; the registers take effect at the register update of the
+ * pixel path. The output is on only while RDI2 takes the PD pixels.
+ */
+static void tfe_pdaf_program(struct vfe_device *vfe, struct tfe_params *params)
+{
+	const struct camss_params_pdaf *pd = &params->pdaf;
+	u32 cfg = readl(vfe->base + TFE_CAMIF_MODULE_CFG);
+	u32 en = TFE_CAMIF_MODULE_CFG_PDAF_OUT | TFE_CAMIF_MODULE_CFG_PDAF_EN;
+
+	if (!params->pdaf_valid || !params->pdaf_enable || !params->pdaf_active) {
+		writel(cfg & ~en, vfe->base + TFE_CAMIF_MODULE_CFG);
+		return;
+	}
+
+	writel(FIELD_PREP(TFE_CAMIF_PDAF_CROP_FIRST, pd->x_first) |
+	       FIELD_PREP(TFE_CAMIF_PDAF_CROP_LAST, pd->x_last),
+	       vfe->base + TFE_CAMIF_PDAF_CROP_W);
+	writel(FIELD_PREP(TFE_CAMIF_PDAF_CROP_FIRST, pd->y_first) |
+	       FIELD_PREP(TFE_CAMIF_PDAF_CROP_LAST, pd->y_last),
+	       vfe->base + TFE_CAMIF_PDAF_CROP_H);
+	writel(pd->line_pattern, vfe->base + TFE_CAMIF_LINE_SKIP);
+	writel(pd->pixel_pattern, vfe->base + TFE_CAMIF_PIXEL_SKIP);
+	writel(FIELD_PREP(TFE_CAMIF_PERIOD_LINE, TFE_CAMIF_PDAF_PERIOD - 1) |
+	       FIELD_PREP(TFE_CAMIF_PERIOD_PIXEL, TFE_CAMIF_PDAF_PERIOD - 1),
+	       vfe->base + TFE_CAMIF_PERIOD);
+	writel(cfg | en, vfe->base + TFE_CAMIF_MODULE_CFG);
+}
+
+/**
+ * vfe_340_params_pdaf - Start or stop the PD pixels of the CAMIF
+ * @vfe: VFE device
+ * @active: RDI2 streams the PD pixels
+ *
+ * Called with vfe->output_lock held, when the RDI2 output starts or stops.
+ * While the pixel path streams the change needs its register update.
+ */
+void vfe_340_params_pdaf(struct vfe_device *vfe, bool active)
+{
+	struct tfe_params *params = tfe_params(vfe);
+
+	if (!params)
+		return;
+
+	params->pdaf_active = active;
+	tfe_pdaf_program(vfe, params);
+	if (vfe->line[VFE_LINE_PIX].output.state == VFE_OUTPUT_ON)
+		vfe->res->hw_ops->reg_update(vfe, VFE_LINE_PIX);
+}
+
 /**
  * vfe_340_params_start - Program the ISP parameters when the pixel path starts
  * @vfe: VFE device
@@ -266,8 +338,10 @@ void vfe_340_params_start(struct vfe_device *vfe)
 {
 	struct tfe_params *params = tfe_params(vfe);
 
-	if (params)
+	if (params) {
 		tfe_lsc_program(vfe, params, false);
+		tfe_pdaf_program(vfe, params);
+	}
 }
 
 /**
@@ -292,7 +366,15 @@ void vfe_340_params_reg_update_done(struct vfe_device *vfe)
 
 static const struct v4l2_isp_params_block_type_info tfe_params_type_info[] = {
 	[CAMSS_PARAMS_LSC] = { sizeof(struct camss_params_lsc) },
+	[CAMSS_PARAMS_PDAF] = { sizeof(struct camss_params_pdaf) },
 };
+
+static bool tfe_pdaf_valid(const struct camss_params_pdaf *pd)
+{
+	return pd->x_first <= pd->x_last && pd->x_last <= 0x1fff &&
+	       pd->y_first <= pd->y_last && pd->y_last <= 0x1fff &&
+	       pd->line_pattern && pd->pixel_pattern;
+}
 
 static void tfe_params_parse(struct tfe_params *params, struct vb2_buffer *vb)
 {
@@ -339,6 +421,26 @@ static void tfe_params_parse(struct tfe_params *params, struct vb2_buffer *vb)
 			/* The TFE is powered while the pixel path streams */
 			if (output->state == VFE_OUTPUT_ON) {
 				tfe_lsc_program(vfe, params, true);
+				vfe->res->hw_ops->reg_update(vfe, VFE_LINE_PIX);
+			}
+		}
+
+		if (hdr->type == CAMSS_PARAMS_PDAF) {
+			const struct camss_params_pdaf *pd =
+				(const struct camss_params_pdaf *)hdr;
+
+			if (hdr->flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE) {
+				params->pdaf_enable = false;
+			} else if (tfe_pdaf_valid(pd)) {
+				params->pdaf = *pd;
+				params->pdaf_valid = true;
+				params->pdaf_enable = true;
+			} else {
+				dev_dbg(dev, "invalid PDAF parameters\n");
+			}
+
+			if (output->state == VFE_OUTPUT_ON) {
+				tfe_pdaf_program(vfe, params);
 				vfe->res->hw_ops->reg_update(vfe, VFE_LINE_PIX);
 			}
 		}

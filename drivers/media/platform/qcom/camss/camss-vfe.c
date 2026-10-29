@@ -124,55 +124,59 @@ static const struct camss_format_info formats_rdi_8x96[] = {
 	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
 };
 
+/* RDI formats of the 845 and later, shared with the TFE */
+#define FORMATS_RDI_845 \
+	{ MEDIA_BUS_FMT_UYVY8_1X16, 8, V4L2_PIX_FMT_UYVY, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) }, \
+	{ MEDIA_BUS_FMT_VYUY8_1X16, 8, V4L2_PIX_FMT_VYUY, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) }, \
+	{ MEDIA_BUS_FMT_YUYV8_1X16, 8, V4L2_PIX_FMT_YUYV, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) }, \
+	{ MEDIA_BUS_FMT_YVYU8_1X16, 8, V4L2_PIX_FMT_YVYU, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) }, \
+	{ MEDIA_BUS_FMT_SBGGR8_1X8, 8, V4L2_PIX_FMT_SBGGR8, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) }, \
+	{ MEDIA_BUS_FMT_SGBRG8_1X8, 8, V4L2_PIX_FMT_SGBRG8, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) }, \
+	{ MEDIA_BUS_FMT_SGRBG8_1X8, 8, V4L2_PIX_FMT_SGRBG8, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) }, \
+	{ MEDIA_BUS_FMT_SRGGB8_1X8, 8, V4L2_PIX_FMT_SRGGB8, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) }, \
+	{ MEDIA_BUS_FMT_SBGGR10_1X10, 10, V4L2_PIX_FMT_SBGGR10P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) }, \
+	{ MEDIA_BUS_FMT_SGBRG10_1X10, 10, V4L2_PIX_FMT_SGBRG10P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) }, \
+	{ MEDIA_BUS_FMT_SGRBG10_1X10, 10, V4L2_PIX_FMT_SGRBG10P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) }, \
+	{ MEDIA_BUS_FMT_SRGGB10_1X10, 10, V4L2_PIX_FMT_SRGGB10P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) }, \
+	{ MEDIA_BUS_FMT_SBGGR10_2X8_PADHI_LE, 16, V4L2_PIX_FMT_SBGGR10, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) }, \
+	{ MEDIA_BUS_FMT_SBGGR12_1X12, 12, V4L2_PIX_FMT_SBGGR12P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) }, \
+	{ MEDIA_BUS_FMT_SGBRG12_1X12, 12, V4L2_PIX_FMT_SGBRG12P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) }, \
+	{ MEDIA_BUS_FMT_SGRBG12_1X12, 12, V4L2_PIX_FMT_SGRBG12P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) }, \
+	{ MEDIA_BUS_FMT_SRGGB12_1X12, 12, V4L2_PIX_FMT_SRGGB12P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) }, \
+	{ MEDIA_BUS_FMT_SBGGR14_1X14, 14, V4L2_PIX_FMT_SBGGR14P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) }, \
+	{ MEDIA_BUS_FMT_SGBRG14_1X14, 14, V4L2_PIX_FMT_SGBRG14P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) }, \
+	{ MEDIA_BUS_FMT_SGRBG14_1X14, 14, V4L2_PIX_FMT_SGRBG14P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) }, \
+	{ MEDIA_BUS_FMT_SRGGB14_1X14, 14, V4L2_PIX_FMT_SRGGB14P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) }, \
+	{ MEDIA_BUS_FMT_Y8_1X8, 8, V4L2_PIX_FMT_GREY, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) }, \
+	{ MEDIA_BUS_FMT_Y10_1X10, 10, V4L2_PIX_FMT_Y10P, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) }, \
+	{ MEDIA_BUS_FMT_Y10_2X8_PADHI_LE, 16, V4L2_PIX_FMT_Y10, 1, \
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) }
+
 static const struct camss_format_info formats_rdi_845[] = {
-	{ MEDIA_BUS_FMT_UYVY8_1X16, 8, V4L2_PIX_FMT_UYVY, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
-	{ MEDIA_BUS_FMT_VYUY8_1X16, 8, V4L2_PIX_FMT_VYUY, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
-	{ MEDIA_BUS_FMT_YUYV8_1X16, 8, V4L2_PIX_FMT_YUYV, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
-	{ MEDIA_BUS_FMT_YVYU8_1X16, 8, V4L2_PIX_FMT_YVYU, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
-	{ MEDIA_BUS_FMT_SBGGR8_1X8, 8, V4L2_PIX_FMT_SBGGR8, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) },
-	{ MEDIA_BUS_FMT_SGBRG8_1X8, 8, V4L2_PIX_FMT_SGBRG8, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) },
-	{ MEDIA_BUS_FMT_SGRBG8_1X8, 8, V4L2_PIX_FMT_SGRBG8, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) },
-	{ MEDIA_BUS_FMT_SRGGB8_1X8, 8, V4L2_PIX_FMT_SRGGB8, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) },
-	{ MEDIA_BUS_FMT_SBGGR10_1X10, 10, V4L2_PIX_FMT_SBGGR10P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) },
-	{ MEDIA_BUS_FMT_SGBRG10_1X10, 10, V4L2_PIX_FMT_SGBRG10P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) },
-	{ MEDIA_BUS_FMT_SGRBG10_1X10, 10, V4L2_PIX_FMT_SGRBG10P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) },
-	{ MEDIA_BUS_FMT_SRGGB10_1X10, 10, V4L2_PIX_FMT_SRGGB10P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) },
-	{ MEDIA_BUS_FMT_SBGGR10_2X8_PADHI_LE, 16, V4L2_PIX_FMT_SBGGR10, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
-	{ MEDIA_BUS_FMT_SBGGR12_1X12, 12, V4L2_PIX_FMT_SBGGR12P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) },
-	{ MEDIA_BUS_FMT_SGBRG12_1X12, 12, V4L2_PIX_FMT_SGBRG12P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) },
-	{ MEDIA_BUS_FMT_SGRBG12_1X12, 12, V4L2_PIX_FMT_SGRBG12P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) },
-	{ MEDIA_BUS_FMT_SRGGB12_1X12, 12, V4L2_PIX_FMT_SRGGB12P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 12) },
-	{ MEDIA_BUS_FMT_SBGGR14_1X14, 14, V4L2_PIX_FMT_SBGGR14P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) },
-	{ MEDIA_BUS_FMT_SGBRG14_1X14, 14, V4L2_PIX_FMT_SGBRG14P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) },
-	{ MEDIA_BUS_FMT_SGRBG14_1X14, 14, V4L2_PIX_FMT_SGRBG14P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) },
-	{ MEDIA_BUS_FMT_SRGGB14_1X14, 14, V4L2_PIX_FMT_SRGGB14P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 14) },
-	{ MEDIA_BUS_FMT_Y8_1X8, 8, V4L2_PIX_FMT_GREY, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 8) },
-	{ MEDIA_BUS_FMT_Y10_1X10, 10, V4L2_PIX_FMT_Y10P, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) },
-	{ MEDIA_BUS_FMT_Y10_2X8_PADHI_LE, 16, V4L2_PIX_FMT_Y10, 1,
-	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
+	FORMATS_RDI_845
 };
 
 static const struct camss_format_info formats_pix_8x16[] = {
@@ -278,11 +282,48 @@ const struct camss_formats vfe_formats_rdi_845 = {
 	.formats = formats_rdi_845
 };
 
+/*
+ * RDI of the TFE (VFE 340): the formats of the 845, plus the 16-bit samples
+ * of the phase detection pixels that RDI2 can take from the pixel path.
+ */
+static const struct camss_format_info formats_rdi_340[] = {
+	FORMATS_RDI_845,
+	{ MEDIA_BUS_FMT_Y16_1X16, 16, V4L2_PIX_FMT_Y16, 1,
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
+};
+
+const struct camss_formats vfe_formats_rdi_340 = {
+	.nformats = ARRAY_SIZE(formats_rdi_340),
+	.formats = formats_rdi_340
+};
+
 /* TODO: Replace with pix formats */
 const struct camss_formats vfe_formats_pix_845 = {
 	.nformats = ARRAY_SIZE(formats_rdi_845),
 	.formats = formats_rdi_845
 };
+
+/*
+ * RDI2 of the TFE can also output the 16-bit phase detection pixels that the
+ * pixel path picks out of a Bayer frame (see camss_params_pdaf).
+ */
+static bool vfe_line_pdaf(struct vfe_line *line, u32 sink_code)
+{
+	struct vfe_device *vfe = to_vfe(line);
+
+	if (vfe->camss->res->version != CAMSS_2290 || line->id != VFE_LINE_RDI2)
+		return false;
+
+	switch (sink_code) {
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+		return true;
+	default:
+		return false;
+	}
+}
 
 static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 			    unsigned int index, u32 src_req_code)
@@ -409,6 +450,16 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 						      index, src_req_code);
 		}
 		default:
+			if (vfe_line_pdaf(line, sink_code)) {
+				u32 src_code[] = {
+					sink_code,
+					MEDIA_BUS_FMT_Y16_1X16,
+				};
+
+				return camss_format_find_code(src_code, ARRAY_SIZE(src_code),
+							      index, src_req_code);
+			}
+
 			if (index > 0)
 				return 0;
 
@@ -1388,7 +1439,7 @@ static void vfe_try_format(struct vfe_line *line,
 			   enum v4l2_subdev_format_whence which)
 {
 	unsigned int i;
-	u32 code;
+	u32 code, width, height;
 
 	switch (pad) {
 	case MSM_VFE_PAD_SINK:
@@ -1413,11 +1464,19 @@ static void vfe_try_format(struct vfe_line *line,
 	case MSM_VFE_PAD_SRC:
 		/* Set and return a format same as sink pad */
 		code = fmt->code;
+		width = fmt->width;
+		height = fmt->height;
 
 		*fmt = *__vfe_get_format(line, sd_state, MSM_VFE_PAD_SINK,
 					 which);
 
 		fmt->code = vfe_src_pad_code(line, fmt->code, 0, code);
+
+		/* PD pixels: as many as the selection of the pixel path keeps */
+		if (fmt->code == MEDIA_BUS_FMT_Y16_1X16 && line->id == VFE_LINE_RDI2) {
+			fmt->width = clamp_t(u32, width, 1, fmt->width);
+			fmt->height = clamp_t(u32, height, 1, fmt->height);
+		}
 
 		if (line->id == VFE_LINE_PIX) {
 			struct v4l2_rect *rect;

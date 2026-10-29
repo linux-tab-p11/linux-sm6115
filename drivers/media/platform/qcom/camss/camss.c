@@ -776,7 +776,7 @@ static const struct camss_subdev_resources vfe_res_2290[] = {
 		.vfe = {
 			.line_num = 4,
 			.hw_ops = &vfe_ops_340,
-			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_rdi = &vfe_formats_rdi_340,
 			.formats_pix = &vfe_formats_pix_845
 		}
 	},
@@ -796,7 +796,7 @@ static const struct camss_subdev_resources vfe_res_2290[] = {
 		.vfe = {
 			.line_num = 4,
 			.hw_ops = &vfe_ops_340,
-			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_rdi = &vfe_formats_rdi_340,
 			.formats_pix = &vfe_formats_pix_845
 		}
 	},
@@ -936,7 +936,7 @@ static const struct camss_subdev_resources vfe_res_6115[] = {
 		.vfe = {
 			.line_num = 4,
 			.hw_ops = &vfe_ops_340,
-			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_rdi = &vfe_formats_rdi_340,
 			.formats_pix = &vfe_formats_pix_845
 		}
 	},
@@ -956,7 +956,7 @@ static const struct camss_subdev_resources vfe_res_6115[] = {
 		.vfe = {
 			.line_num = 4,
 			.hw_ops = &vfe_ops_340,
-			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_rdi = &vfe_formats_rdi_340,
 			.formats_pix = &vfe_formats_pix_845
 		}
 	},
@@ -976,7 +976,7 @@ static const struct camss_subdev_resources vfe_res_6115[] = {
 		.vfe = {
 			.line_num = 4,
 			.hw_ops = &vfe_ops_340,
-			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_rdi = &vfe_formats_rdi_340,
 			.formats_pix = &vfe_formats_pix_845
 		}
 	}
