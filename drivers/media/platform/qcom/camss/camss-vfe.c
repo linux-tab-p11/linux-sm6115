@@ -9,6 +9,7 @@
  */
 #include <linux/clk.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/mutex.h>
@@ -466,6 +467,13 @@ void vfe_buf_done(struct vfe_device *vfe, int wm)
 	}
 	output = &vfe->line[vfe->wm_output_map[wm]].output;
 
+	/*
+	 * Line stopping while the VFE keeps running: the buffers stay with the
+	 * output until flush_buffers() returns them, after the frame in flight.
+	 */
+	if (output->state == VFE_OUTPUT_STOPPING)
+		goto out_unlock;
+
 	ready_buf = output->buf[0];
 	if (!ready_buf) {
 		dev_err_ratelimited(vfe->camss->dev,
@@ -814,14 +822,33 @@ static int vfe_disable_output(struct vfe_line *line)
 	struct vfe_output *output = &line->output;
 	unsigned long flags;
 	unsigned int i;
+	bool last;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
+	/* From now on the done interrupt neither rearms nor completes buffers */
+	output->state = VFE_OUTPUT_STOPPING;
 	for (i = 0; i < output->wm_num; i++)
 		vfe->res->hw_ops->vfe_wm_stop(vfe, output->wm_idx[i]);
 	output->gen2.active_num = 0;
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-	return vfe_reset(vfe);
+	/*
+	 * The reset stops the whole VFE: only do it for the last line, the
+	 * others (e.g. PIX while RDI0 stops) keep streaming.
+	 */
+	mutex_lock(&vfe->stream_lock);
+	last = vfe->stream_count == 1;
+	mutex_unlock(&vfe->stream_lock);
+
+	if (last)
+		return vfe_reset(vfe);
+
+	/*
+	 * Without the reset a write engine finishes the frame in flight: wait
+	 * for it before the buffers go back to vb2 (two frames at 30 fps).
+	 */
+	msleep(70);
+	return 0;
 }
 
 /*
