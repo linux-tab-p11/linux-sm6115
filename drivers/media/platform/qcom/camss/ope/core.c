@@ -555,8 +555,18 @@ struct ope_fmt_state {
  * the filters of the pipeline need the neighbourhood of the pixels at the
  * edges of the stripe, or seams show between stripes. Multiple of 8 to keep
  * the alignment of the packed Bayer formats.
+ *
+ * The fourth chroma layer of the wavelet noise reduction wants 64 pixels,
+ * 32 leave faint chroma seams. But every stripe reads up to 336 pixels and
+ * takes about the same time, so the overlap sets the frame rate: a 4208
+ * pixels wide frame takes 21 stripes with 64 (40 ms, 25 fps) and 16 with
+ * 32 (31 ms, 30 fps). Use the wide overlap up to OPE_STRIPE_WIDE_MAX
+ * stripes; at full resolution, downscaled to half for the preview, no seams
+ * show with 32 either.
  */
-#define OPE_STRIPE_OVERLAP	64
+#define OPE_STRIPE_OVERLAP_WIDE	64
+#define OPE_STRIPE_OVERLAP	32
+#define OPE_STRIPE_WIDE_MAX	16
 #define OPE_ALIGN_H		1
 #define OPE_ALIGN_W		1
 #define OPE_MIN_W		24
@@ -1025,8 +1035,18 @@ static inline struct ope_stripe *ope_prev_stripe(struct ope_ctx *ctx, struct ope
 	return idx ? &ctx->stripe[idx - 1] : NULL;
 }
 
+/* The overlap of the stripes of a frame \a src_width pixels wide */
+static unsigned int ope_stripe_overlap(unsigned int src_width)
+{
+	unsigned int wide = DIV_ROUND_UP(src_width,
+					 OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP_WIDE);
+
+	return wide <= OPE_STRIPE_WIDE_MAX ? OPE_STRIPE_OVERLAP_WIDE : OPE_STRIPE_OVERLAP;
+}
+
 static unsigned int ope_split_stripes(unsigned int src_width, unsigned int align,
-				      unsigned int *widths, u32 *height)
+				      unsigned int overlap, unsigned int *widths,
+				      u32 *height)
 {
 	unsigned int nstripes, i;
 	u32 w;
@@ -1035,12 +1055,12 @@ static unsigned int ope_split_stripes(unsigned int src_width, unsigned int align
 		return 0;
 
 	/* Room for the overlap on both sides of the stripes */
-	nstripes = DIV_ROUND_UP(src_width, OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP);
+	nstripes = DIV_ROUND_UP(src_width, OPE_STRIPE_MAX_W - 2 * overlap);
 	if (nstripes > OPE_MAX_STRIPE)
 		return 0;
 	w = ALIGN(DIV_ROUND_UP(src_width, nstripes), max(8u, 1u << align));
 
-	v4l_bound_align_image(&w, OPE_STRIPE_MIN_W, OPE_STRIPE_MAX_W - 2 * OPE_STRIPE_OVERLAP, 3,
+	v4l_bound_align_image(&w, OPE_STRIPE_MIN_W, OPE_STRIPE_MAX_W - 2 * overlap, 3,
 			      height, OPE_STRIPE_MIN_H, OPE_STRIPE_MAX_H,
 			      OPE_ALIGN_H, 0);
 
@@ -1474,7 +1494,7 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 	unsigned int c_hsub = fo->fmt->c_hsub, c_vsub = fo->fmt->c_vsub;
 	unsigned int bpl = fo->bytesperline, c_stride = bpl * 2 / c_hsub;
 	unsigned int widths[OPE_MAX_STRIPE], starts[OPE_MAX_STRIPE + 1];
-	unsigned int num_stripes, out_h, out_h_c;
+	unsigned int num_stripes, out_h, out_h_c, overlap;
 	const struct v4l2_rect *compose, *crop;
 	struct v4l2_subdev_state *sd_state;
 	struct v4l2_subdev *proc_sd;
@@ -1498,7 +1518,8 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 	src += crop->top * fi->bytesperline + crop->left * fi->fmt->depth / 8;
 
 	height = crop->height;
-	num_stripes = ope_split_stripes(crop->width, fi->fmt->align, widths, &height);
+	overlap = ope_stripe_overlap(crop->width);
+	num_stripes = ope_split_stripes(crop->width, fi->fmt->align, overlap, widths, &height);
 	if (!num_stripes) {
 		ret = -ERANGE;
 		goto out;
@@ -1530,8 +1551,8 @@ static int ope_gen_stripes(struct ope_ctx *ctx, dma_addr_t src, dma_addr_t dst)
 		memset(stripe, 0, sizeof(*stripe));
 
 		/* Input read by the stripe: its own pixels and the overlap */
-		first = starts[i] > OPE_STRIPE_OVERLAP ? starts[i] - OPE_STRIPE_OVERLAP : 0;
-		end = min(starts[i + 1] + OPE_STRIPE_OVERLAP, crop->width);
+		first = starts[i] > overlap ? starts[i] - overlap : 0;
+		end = min(starts[i + 1] + overlap, crop->width);
 		width = end - first;
 
 		stripe->src.addr = src + first * fi->fmt->depth / 8;
