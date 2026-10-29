@@ -244,6 +244,7 @@ extern const struct camss_formats vfe_formats_pix_8x16;
 extern const struct camss_formats vfe_formats_rdi_8x96;
 extern const struct camss_formats vfe_formats_pix_8x96;
 extern const struct camss_formats vfe_formats_rdi_845;
+extern const struct camss_formats vfe_formats_rdi_340;
 extern const struct camss_formats vfe_formats_pix_845;
 
 extern const struct vfe_hw_ops vfe_ops_4_1;
@@ -256,6 +257,7 @@ int vfe_340_params_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev
 void vfe_340_params_unregister(struct vfe_device *vfe);
 void vfe_340_params_start(struct vfe_device *vfe);
 void vfe_340_params_reg_update_done(struct vfe_device *vfe);
+void vfe_340_params_pdaf(struct vfe_device *vfe, bool active);
 int vfe_340_stats_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev);
 void vfe_340_stats_unregister(struct vfe_device *vfe);
 void vfe_340_stats_start(struct vfe_device *vfe);
