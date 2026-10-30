@@ -160,6 +160,14 @@ struct fuse_inode {
 			/** @iocachectr: Number of files/maps using page cache */
 			int iocachectr;
 
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+			/**
+			 * @iopassctr: Number of files open in passthrough,
+			 * which may coexist with cached ones
+			 */
+			int iopassctr;
+#endif
+
 			/** @page_waitq: Waitq for writepage completion */
 			wait_queue_head_t page_waitq;
 
@@ -311,7 +319,7 @@ struct fuse_file {
 	wait_queue_head_t poll_wait;
 
 	/** @iomode: Does file hold a fi->iocachectr refcount? */
-	enum { IOM_NONE, IOM_CACHED, IOM_UNCACHED } iomode;
+	enum { IOM_NONE, IOM_CACHED, IOM_UNCACHED, IOM_PASSTHROUGH } iomode;
 
 #ifdef CONFIG_FUSE_PASSTHROUGH
 	/** @passthrough: Reference to backing file in passthrough mode */

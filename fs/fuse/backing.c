@@ -80,6 +80,17 @@ void fuse_backing_files_free(struct fuse_conn *fc)
 	idr_destroy(&fc->backing_files_map);
 }
 
+/*
+ * Android's FUSE server runs without capabilities: SELinux decides who may
+ * use /dev/fuse there (CONFIG_FUSE_PASSTHROUGH_ANDROID).
+ */
+static bool fuse_backing_allowed(struct fuse_conn *fc)
+{
+	if (!fc->passthrough)
+		return false;
+	return IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) || capable(CAP_SYS_ADMIN);
+}
+
 int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map)
 {
 	struct file *file;
@@ -91,7 +102,7 @@ int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map)
 
 	/* TODO: relax CAP_SYS_ADMIN once backing files are visible to lsof */
 	res = -EPERM;
-	if (!fc->passthrough || !capable(CAP_SYS_ADMIN))
+	if (!fuse_backing_allowed(fc))
 		goto out;
 
 	res = -EINVAL;
@@ -147,7 +158,7 @@ int fuse_backing_close(struct fuse_conn *fc, int backing_id)
 
 	/* TODO: relax CAP_SYS_ADMIN once backing files are visible to lsof */
 	err = -EPERM;
-	if (!fc->passthrough || !capable(CAP_SYS_ADMIN))
+	if (!fuse_backing_allowed(fc))
 		goto out;
 
 	err = -EINVAL;

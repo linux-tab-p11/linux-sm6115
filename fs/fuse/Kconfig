@@ -65,6 +65,31 @@ config FUSE_PASSTHROUGH
 
 	  If you want to allow passthrough operations, answer Y.
 
+config FUSE_PASSTHROUGH_ANDROID
+	bool "FUSE passthrough as the Android kernels do it"
+	depends on FUSE_PASSTHROUGH
+	help
+	  Follow the passthrough rules of the Android common kernels, which
+	  Android's FUSE server (MediaProvider) relies on:
+
+	  - any server that negotiated passthrough may register backing
+	    files, not only one with CAP_SYS_ADMIN: MediaProvider runs as an
+	    app without capabilities, and Android restricts who may use
+	    /dev/fuse with SELinux;
+	  - passthrough together with the writeback cache, and FOPEN_KEEP_CACHE
+	    on passthrough opens;
+	  - the same file open in passthrough and through the page cache at
+	    once (MediaProvider serves redacted files itself): writes through
+	    the backing file invalidate the cached pages and update the
+	    attributes, and dirty cached pages are written back before reads
+	    from the backing file;
+	  - /sys/fs/fuse/features/fuse_passthrough reads "supported".
+
+	  Without it passthrough keeps the upstream rules, which forbid all
+	  of this.
+
+	  If unsure, say N.
+
 config FUSE_IO_URING
 	bool "FUSE communication over io-uring"
 	default y

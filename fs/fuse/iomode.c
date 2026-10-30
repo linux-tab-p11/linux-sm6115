@@ -17,7 +17,14 @@
  */
 static inline bool fuse_is_io_cache_wait(struct fuse_inode *fi)
 {
-	return READ_ONCE(fi->iocachectr) < 0 && !fuse_inode_backing(fi);
+	/*
+	 * Upstream, a backing file with negative iocachectr means passthrough
+	 * mode, which cached opens never wait for. Android counts passthrough
+	 * opens apart, so negative iocachectr is always uncached io to wait for.
+	 */
+	return READ_ONCE(fi->iocachectr) < 0 &&
+	       (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) ||
+		!fuse_inode_backing(fi));
 }
 
 /*
@@ -49,15 +56,17 @@ int fuse_file_cached_io_open(struct inode *inode, struct fuse_file *ff)
 
 	/*
 	 * Check if inode entered passthrough io mode while waiting for parallel
-	 * dio write completion.
+	 * dio write completion. Android opens files cached and in passthrough
+	 * at once.
 	 */
-	if (fuse_inode_backing(fi)) {
+	if (!IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) && fuse_inode_backing(fi)) {
 		clear_bit(FUSE_I_CACHE_IO_MODE, &fi->state);
 		spin_unlock(&fi->lock);
 		return -ETXTBSY;
 	}
 
 	WARN_ON(ff->iomode == IOM_UNCACHED);
+	WARN_ON(ff->iomode == IOM_PASSTHROUGH);
 	if (ff->iomode == IOM_NONE) {
 		ff->iomode = IOM_CACHED;
 		if (fi->iocachectr == 0)
@@ -81,6 +90,32 @@ static void fuse_file_cached_io_release(struct fuse_file *ff,
 	spin_unlock(&fi->lock);
 }
 
+/*
+ * Android opens files in passthrough and through the page cache at once:
+ * passthrough opens are counted in fi->iopassctr instead of making
+ * fi->iocachectr negative, which would keep cached opens out.
+ */
+static bool fuse_inode_passthrough_get(struct fuse_inode *fi,
+				       struct fuse_backing *fb)
+{
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+	if (fb) {
+		fi->iopassctr++;
+		return true;
+	}
+#endif
+	return false;
+}
+
+static int fuse_inode_passthrough_opens(struct fuse_inode *fi)
+{
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+	return fi->iopassctr;
+#else
+	return 0;
+#endif
+}
+
 /* Start strictly uncached io mode where cache access is not allowed */
 int fuse_inode_uncached_io_start(struct fuse_inode *fi, struct fuse_backing *fb)
 {
@@ -94,11 +129,13 @@ int fuse_inode_uncached_io_start(struct fuse_inode *fi, struct fuse_backing *fb)
 		err = -EBUSY;
 		goto unlock;
 	}
-	if (fi->iocachectr > 0) {
-		err = -ETXTBSY;
-		goto unlock;
+	if (!fuse_inode_passthrough_get(fi, fb)) {
+		if (fi->iocachectr > 0) {
+			err = -ETXTBSY;
+			goto unlock;
+		}
+		fi->iocachectr--;
 	}
-	fi->iocachectr--;
 
 	/* fuse inode holds a single refcount of backing file */
 	if (fb && !oldfb) {
@@ -125,7 +162,8 @@ static int fuse_file_uncached_io_open(struct inode *inode,
 		return err;
 
 	WARN_ON(ff->iomode != IOM_NONE);
-	ff->iomode = IOM_UNCACHED;
+	ff->iomode = (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) && fb) ?
+		     IOM_PASSTHROUGH : IOM_UNCACHED;
 	return 0;
 }
 
@@ -138,7 +176,9 @@ void fuse_inode_uncached_io_end(struct fuse_inode *fi)
 	fi->iocachectr++;
 	if (!fi->iocachectr) {
 		wake_up(&fi->direct_io_waitq);
-		oldfb = fuse_inode_backing_set(fi, NULL);
+		/* passthrough opens may still use the backing file (Android) */
+		if (!fuse_inode_passthrough_opens(fi))
+			oldfb = fuse_inode_backing_set(fi, NULL);
 	}
 	spin_unlock(&fi->lock);
 	if (oldfb)
@@ -154,6 +194,27 @@ static void fuse_file_uncached_io_release(struct fuse_file *ff,
 	fuse_inode_uncached_io_end(fi);
 }
 
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+/* Last passthrough close drops the backing file, unless uncached io holds it */
+static void fuse_file_passthrough_io_release(struct fuse_file *ff,
+					     struct fuse_inode *fi)
+{
+	struct fuse_backing *oldfb = NULL;
+
+	WARN_ON(ff->iomode != IOM_PASSTHROUGH);
+	ff->iomode = IOM_NONE;
+
+	spin_lock(&fi->lock);
+	WARN_ON(fi->iopassctr <= 0);
+	fi->iopassctr--;
+	if (!fi->iopassctr && fi->iocachectr >= 0)
+		oldfb = fuse_inode_backing_set(fi, NULL);
+	spin_unlock(&fi->lock);
+	if (oldfb)
+		fuse_backing_put(oldfb);
+}
+#endif
+
 /*
  * Open flags that are allowed in combination with FOPEN_PASSTHROUGH.
  * A combination of FOPEN_PASSTHROUGH and FOPEN_DIRECT_IO means that read/write
@@ -161,9 +222,16 @@ static void fuse_file_uncached_io_release(struct fuse_file *ff,
  * FOPEN_PASSTHROUGH mode should not co-exist with any users of the fuse inode
  * page cache, so FOPEN_KEEP_CACHE is a strange and undesired combination.
  */
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+/* Android's MediaProvider keeps the page cache of files open in passthrough */
+#define FOPEN_PASSTHROUGH_MASK \
+	(FOPEN_PASSTHROUGH | FOPEN_DIRECT_IO | FOPEN_PARALLEL_DIRECT_WRITES | \
+	 FOPEN_NOFLUSH | FOPEN_KEEP_CACHE)
+#else
 #define FOPEN_PASSTHROUGH_MASK \
 	(FOPEN_PASSTHROUGH | FOPEN_DIRECT_IO | FOPEN_PARALLEL_DIRECT_WRITES | \
 	 FOPEN_NOFLUSH)
+#endif
 
 static int fuse_file_passthrough_open(struct inode *inode, struct file *file)
 {
@@ -211,7 +279,9 @@ int fuse_file_io_open(struct file *file, struct inode *inode)
 	 * which is already open for passthrough.
 	 */
 	err = -EINVAL;
-	if (fuse_inode_backing(fi) && !(ff->open_flags & FOPEN_PASSTHROUGH))
+	if (fuse_inode_backing(fi) && !(ff->open_flags & FOPEN_PASSTHROUGH) &&
+	    !(IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) &&
+	      get_fuse_conn(inode)->writeback_cache))
 		goto fail;
 
 	/*
@@ -270,6 +340,11 @@ void fuse_file_io_release(struct fuse_file *ff, struct inode *inode)
 		break;
 	case IOM_CACHED:
 		fuse_file_cached_io_release(ff, fi);
+		break;
+	case IOM_PASSTHROUGH:
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+		fuse_file_passthrough_io_release(ff, fi);
+#endif
 		break;
 	}
 }

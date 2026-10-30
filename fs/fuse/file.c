@@ -2404,7 +2404,14 @@ static int fuse_file_mmap(struct file *file, struct vm_area_struct *vma)
 	 */
 	if (fuse_file_passthrough(ff))
 		return fuse_passthrough_mmap(file, vma);
-	else if (fuse_inode_backing(get_fuse_inode(inode)))
+	/*
+	 * Android opens files cached and in passthrough at once, and allows a
+	 * cached mmap of a file another open has in passthrough: shared maps
+	 * across both are not coherent, but cached maps and io through the
+	 * backing file are.
+	 */
+	else if (!IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) &&
+		 fuse_inode_backing(get_fuse_inode(inode)))
 		return -ENODEV;
 
 	/*
@@ -3123,6 +3130,9 @@ void fuse_init_file_inode(struct inode *inode, unsigned int flags)
 	INIT_LIST_HEAD(&fi->queued_writes);
 	fi->writectr = 0;
 	fi->iocachectr = 0;
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+	fi->iopassctr = 0;
+#endif
 	init_waitqueue_head(&fi->page_waitq);
 	init_waitqueue_head(&fi->direct_io_waitq);
 
