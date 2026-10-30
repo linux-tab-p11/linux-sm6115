@@ -9,6 +9,7 @@
 
 #include <linux/file.h>
 #include <linux/backing-file.h>
+#include <linux/pagemap.h>
 #include <linux/splice.h>
 
 static void fuse_file_accessed(struct file *file)
@@ -21,8 +22,32 @@ static void fuse_file_accessed(struct file *file)
 static void fuse_passthrough_end_write(struct kiocb *iocb, ssize_t ret)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
+	loff_t pos = iocb->ki_pos;
 
-	fuse_write_update_attr(inode, iocb->ki_pos, ret);
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+	/*
+	 * With the writeback cache the kernel owns size and times, and other
+	 * opens of the file may use the page cache: take the attributes from
+	 * the backing file and drop the cached pages that the write changed.
+	 */
+	if (get_fuse_conn(inode)->writeback_cache) {
+		struct fuse_file *ff = iocb->ki_filp->private_data;
+		struct inode *backing_inode = file_inode(fuse_file_passthrough(ff));
+
+		inode_set_mtime_to_ts(inode, inode_get_mtime(backing_inode));
+		inode_set_ctime_to_ts(inode, inode_get_ctime(backing_inode));
+		inode->i_blocks = backing_inode->i_blocks;
+		i_size_write(inode, i_size_read(backing_inode));
+	} else {
+		fuse_write_update_attr(inode, pos, ret);
+	}
+	if (ret > 0)
+		invalidate_inode_pages2_range(inode->i_mapping,
+					      (pos - ret) >> PAGE_SHIFT,
+					      pos >> PAGE_SHIFT);
+#else
+	fuse_write_update_attr(inode, pos, ret);
+#endif
 }
 
 ssize_t fuse_passthrough_read_iter(struct kiocb *iocb, struct iov_iter *iter)
@@ -44,6 +69,9 @@ ssize_t fuse_passthrough_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 	if (!count)
 		return 0;
 
+	/* Android: write back what other opens left dirty in the page cache */
+	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID))
+		write_inode_now(file_inode(file), 1);
 	ret = backing_file_read_iter(backing_file, iter, iocb, iocb->ki_flags,
 				     &ctx);
 
@@ -94,6 +122,9 @@ ssize_t fuse_passthrough_splice_read(struct file *in, loff_t *ppos,
 	pr_debug("%s: backing_file=0x%p, pos=%lld, len=%zu, flags=0x%x\n", __func__,
 		 backing_file, *ppos, len, flags);
 
+	/* Android: write back what other opens left dirty in the page cache */
+	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID))
+		write_inode_now(file_inode(in), 1);
 	init_sync_kiocb(&iocb, in);
 	iocb.ki_pos = *ppos;
 	ret = backing_file_splice_read(backing_file, &iocb, pipe, len, flags, &ctx);
