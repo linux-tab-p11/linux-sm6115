@@ -112,6 +112,17 @@ int fuse_backing_close_64(struct fuse_conn *fc, u64 backing_id)
 	return 0;
 }
 
+/*
+ * Android's FUSE server runs without capabilities: SELinux decides who may
+ * use /dev/fuse there (CONFIG_FUSE_PASSTHROUGH_ANDROID).
+ */
+static bool fuse_backing_allowed(struct fuse_conn *fc)
+{
+	if (!fc->passthrough)
+		return false;
+	return IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) || capable(CAP_SYS_ADMIN);
+}
+
 static int fuse_dax_notify_failure(struct dax_device *daxdev, u64 offset, u64 len, int mf_flags)
 {
 	struct fuse_backing *fb;
@@ -141,7 +152,7 @@ static int fuse_backing_open_file(struct fuse_conn *fc, struct fuse_backing *fb,
 	switch (inode->i_mode & S_IFMT) {
 	case S_IFREG:
 		/* TODO: relax CAP_SYS_ADMIN once backing files are visible to lsof */
-		if (!fc->passthrough || !capable(CAP_SYS_ADMIN))
+		if (!fuse_backing_allowed(fc))
 			return -EPERM;
 
 		if (inode->i_sb->s_stack_depth >= fc->max_stack_depth)
@@ -268,7 +279,7 @@ int fuse_backing_close(struct fuse_conn *fc, int backing_id)
 
 	/* TODO: relax CAP_SYS_ADMIN once backing files are visible to lsof */
 	err = -EPERM;
-	if (!fc->passthrough || !capable(CAP_SYS_ADMIN))
+	if (!fuse_backing_allowed(fc))
 		goto out;
 
 	err = -EINVAL;
