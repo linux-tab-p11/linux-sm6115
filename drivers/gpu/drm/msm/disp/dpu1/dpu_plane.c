@@ -160,21 +160,25 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
  * @mode: Pointer to drm display mode
  * @pipe_cfg: Pointer to pipe configuration
  * Result: Updates calculated clock in the plane state.
- * Clock equation: dst_w * v_total * fps * (src_h / dst_h)
+ * Clock equation: max(src_w, dst_w) * v_total * fps * (src_h / dst_h)
+ *
+ * When downscaling horizontally the pipe still processes every source
+ * pixel of a line, so the source width sets the pixel rate.
  */
 static u64 _dpu_plane_calc_clk(const struct drm_display_mode *mode,
 		struct dpu_sw_pipe_cfg *pipe_cfg)
 {
-	int dst_width, src_height, dst_height, fps;
+	int width, src_height, dst_height, fps;
 	u64 plane_clk;
 
 	src_height = drm_rect_height(&pipe_cfg->src_rect);
-	dst_width = drm_rect_width(&pipe_cfg->dst_rect);
+	width = max(drm_rect_width(&pipe_cfg->src_rect),
+		    drm_rect_width(&pipe_cfg->dst_rect));
 	dst_height = drm_rect_height(&pipe_cfg->dst_rect);
 	fps = drm_mode_vrefresh(mode);
 
 	plane_clk =
-		dst_width * mode->vtotal * fps;
+		width * mode->vtotal * fps;
 
 	if (src_height > dst_height) {
 		plane_clk *= src_height;
