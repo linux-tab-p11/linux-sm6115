@@ -123,7 +123,6 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	u64 plane_prefill_bw;
 	u64 plane_bw;
 	u32 hw_latency_lines;
-	u64 scale_factor;
 	int vbp, vpw, vfp;
 
 	src_width = drm_rect_width(&pipe_cfg->src_rect);
@@ -134,13 +133,16 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	vpw = mode->vsync_end - mode->vsync_start;
 	vfp = mode->vsync_start - mode->vdisplay;
 	hw_latency_lines =  catalog->perf->min_prefill_lines;
-	scale_factor = src_height > dst_height ?
-		mult_frac(src_height, 1, dst_height) : 1;
 
 	plane_pixel_rate = src_width * mode->vtotal * fps;
 	plane_bit_rate = plane_pixel_rate * fmt->bpp;
 
-	plane_bw = plane_bit_rate * scale_factor;
+	/* the downscale ratio is fractional: an integer one rounds 1.5 down to 1 */
+	plane_bw = plane_bit_rate;
+	if (src_height > dst_height) {
+		plane_bw *= src_height;
+		do_div(plane_bw, dst_height);
+	}
 
 	plane_prefill_bw = plane_bw * hw_latency_lines;
 
