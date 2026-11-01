@@ -27,6 +27,8 @@
 #define AW88258_SYSINTM_REG		0x03
 #define AW88258_SYSCTRL_REG		0x04
 #define AW88258_SYSCTRL2_REG		0x05
+#define AW88258_I2SCTRL1_REG		0x06
+#define AW88258_I2SCTRL2_REG		0x07
 #define AW88258_HAGCCFG4_REG		0x0c
 #define AW88258_MAX_REG			0x7f
 
@@ -39,6 +41,10 @@
 #define AW88258_SYSCTRL2_HMUTE		BIT(4)
 /* Attenuation: steps of 6 dB in the high nibble, of 0.5 dB in the low one */
 #define AW88258_HAGCCFG4_VOL		GENMASK(15, 8)
+/* Channel of the received slot pair: 1 left, 2 right, 3 average */
+#define AW88258_I2SCTRL1_CHSEL		GENMASK(11, 10)
+/* Received TDM slots, one bit each */
+#define AW88258_I2SCTRL2_RXSLOTS	GENMASK(11, 8)
 #define AW88258_VOL_STEPS_6DB		12
 #define AW88258_VOL_MAX			191
 
@@ -63,6 +69,8 @@ struct aw88258 {
 	bool configured;
 	bool powered;
 	int attenuation;		/* in 0.5 dB steps, negative: as in the ACF */
+	int chsel;			/* negative: as in the ACF */
+	int rx_slots;			/* negative: as in the ACF */
 };
 
 static unsigned int aw88258_att_to_reg(int att)
@@ -194,6 +202,18 @@ static int aw88258_configure(struct aw88258 *aw)
 			break;
 		case AW88258_SYSCTRL2_REG:
 			val |= AW88258_SYSCTRL2_HMUTE;
+			break;
+		case AW88258_I2SCTRL1_REG:
+			if (aw->chsel < 0)
+				aw->chsel = FIELD_GET(AW88258_I2SCTRL1_CHSEL, val);
+			val &= ~AW88258_I2SCTRL1_CHSEL;
+			val |= FIELD_PREP(AW88258_I2SCTRL1_CHSEL, aw->chsel);
+			break;
+		case AW88258_I2SCTRL2_REG:
+			if (aw->rx_slots < 0)
+				aw->rx_slots = FIELD_GET(AW88258_I2SCTRL2_RXSLOTS, val);
+			val &= ~AW88258_I2SCTRL2_RXSLOTS;
+			val |= FIELD_PREP(AW88258_I2SCTRL2_RXSLOTS, aw->rx_slots);
 			break;
 		case AW88258_HAGCCFG4_REG:
 			if (aw->attenuation < 0)
@@ -392,12 +412,73 @@ static int aw88258_volume_put(struct snd_kcontrol *kcontrol,
 	return ret;
 }
 
+/*
+ * What the amplifier plays: which TDM slots it receives and which channel
+ * of them. The ACF gives each amplifier its own slots and channel, set up
+ * for a four channel stream; a stereo stream fills only the first two
+ * slots. Lets userspace choose, for example to follow the rotation of the
+ * device.
+ */
+static int *aw88258_field(struct aw88258 *aw, unsigned int reg)
+{
+	return reg == AW88258_I2SCTRL1_REG ? &aw->chsel : &aw->rx_slots;
+}
+
+static int aw88258_field_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct aw88258 *aw = snd_soc_component_get_drvdata(component);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+
+	mutex_lock(&aw->lock);
+	ucontrol->value.integer.value[0] = max(*aw88258_field(aw, mc->reg), 0);
+	mutex_unlock(&aw->lock);
+
+	return 0;
+}
+
+static int aw88258_field_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct aw88258 *aw = snd_soc_component_get_drvdata(component);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	unsigned int mask = mc->reg == AW88258_I2SCTRL1_REG ?
+			    AW88258_I2SCTRL1_CHSEL : AW88258_I2SCTRL2_RXSLOTS;
+	long val = ucontrol->value.integer.value[0];
+	int *field = aw88258_field(aw, mc->reg);
+	int ret = 0;
+
+	if (val < 0 || val > mc->max)
+		return -EINVAL;
+
+	mutex_lock(&aw->lock);
+	if (val != *field) {
+		*field = val;
+		if (aw->configured)
+			ret = regmap_update_bits(aw->regmap, mc->reg, mask,
+						 field_prep(mask, val));
+		if (!ret)
+			ret = 1;
+	}
+	mutex_unlock(&aw->lock);
+
+	return ret;
+}
+
 static const DECLARE_TLV_DB_SCALE(aw88258_volume_tlv, -9550, 50, 0);
 
 static const struct snd_kcontrol_new aw88258_controls[] = {
 	SOC_SINGLE_EXT_TLV("Playback Volume", SND_SOC_NOPM, 0, AW88258_VOL_MAX,
 			   0, aw88258_volume_get, aw88258_volume_put,
 			   aw88258_volume_tlv),
+	SOC_SINGLE_EXT("Channel", AW88258_I2SCTRL1_REG, 0, 3, 0,
+		       aw88258_field_get, aw88258_field_put),
+	SOC_SINGLE_EXT("RX Slots", AW88258_I2SCTRL2_REG, 0, 15, 0,
+		       aw88258_field_get, aw88258_field_put),
 };
 
 static const struct snd_soc_dapm_widget aw88258_widgets[] = {
@@ -438,6 +519,8 @@ static int aw88258_probe(struct i2c_client *client)
 	aw->dev = dev;
 	mutex_init(&aw->lock);
 	aw->attenuation = -1;
+	aw->chsel = -1;
+	aw->rx_slots = -1;
 	i2c_set_clientdata(client, aw);
 
 	aw->regmap = devm_regmap_init_i2c(client, &aw88258_regmap_config);
