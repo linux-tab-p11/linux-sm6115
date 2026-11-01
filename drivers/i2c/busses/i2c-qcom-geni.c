@@ -145,7 +145,6 @@ struct geni_i2c_dev {
 	bool gpi_dead;
 	void *gpi_bounce;
 	dma_addr_t gpi_bounce_dma;
-	bool gpi_config_sent;
 	bool gpi_dump_next;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
@@ -805,8 +804,6 @@ skip_tx_dma_map:
 		goto err_config;
 	}
 
-	if (peripheral->set_config)
-		gi2c->gpi_config_sent = true;
 	peripheral->set_config = 0;
 	peripheral->multi_msg = true;
 
@@ -937,12 +934,13 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 	peripheral.low_count = itr->t_low_cnt;
 	peripheral.clk_div = itr->clk_div;
 	/*
-	 * Send the CONFIG0 TRE once, like the downstream driver does: the
-	 * serial engine keeps it, and reconfiguring it at every transfer,
-	 * while the GSI may still be retiring the previous linked read, can
-	 * leave a later read with its RX DMA TRE never fetched.
+	 * Start every transfer with the CONFIG0 TRE. On SM6115, without it,
+	 * the GSI occasionally misses the end of a write to a target other
+	 * than the previous transfer's: the serial engine completes the write
+	 * and holds SCL low, waiting for the read GO TRE that the GSI never
+	 * issues, until the transfer times out.
 	 */
-	peripheral.set_config = !gi2c->gpi_config_sent;
+	peripheral.set_config = 1;
 	peripheral.multi_msg = false;
 
 	trace_geni_i2c_bus_setup(gi2c->se.dev, gi2c->clk_freq_out,
@@ -1042,8 +1040,6 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 
 err:
 	dev_err(gi2c->se.dev, "GPI transfer failed: %d\n", ret);
-	/* resend the configuration after an error */
-	gi2c->gpi_config_sent = false;
 	gi2c->gpi_dump_next = true;
 	/*
 	 * Terminating either channel resets both. If that fails the DMA may
