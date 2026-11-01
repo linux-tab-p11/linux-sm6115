@@ -5080,7 +5080,19 @@ static __poll_t ope_poll(struct file *file, poll_table *wait)
 	if (mutex_lock_interruptible(&ctx->vbq_lock))
 		return EPOLLERR;
 
-	rc = vb2_poll(vq, file, wait);
+	/*
+	 * The context is shared: buffers done on a queue another file handle
+	 * owns are not for this one, which could not dequeue them anyway.
+	 */
+	if (vb2_queue_is_busy(vq, file)) {
+		struct v4l2_fh *fh = file_to_v4l2_fh(file);
+
+		poll_wait(file, &vq->done_wq, wait);
+		poll_wait(file, &fh->wait, wait);
+		rc = v4l2_event_pending(fh) ? EPOLLPRI : 0;
+	} else {
+		rc = vb2_poll(vq, file, wait);
+	}
 
 	mutex_unlock(&ctx->vbq_lock);
 
