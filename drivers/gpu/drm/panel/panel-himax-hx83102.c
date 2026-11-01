@@ -1273,6 +1273,29 @@ poweroff1v8:
 	return dsi_ctx.accum_err;
 }
 
+/*
+ * The touch part of the controller saw it hang: reset it and send the
+ * initialization again, leaving the supplies on and the video stream going.
+ */
+static int hx83102_recover(struct drm_panel *panel)
+{
+	struct hx83102 *ctx = panel_to_hx83102(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
+	usleep_range(6000, 10000);
+
+	dsi_ctx.accum_err = ctx->desc->init(ctx);
+
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 120);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+
+	return dsi_ctx.accum_err;
+}
+
 static int hx83102_get_modes(struct drm_panel *panel,
 			    struct drm_connector *connector)
 {
@@ -1307,6 +1330,7 @@ static const struct drm_panel_funcs hx83102_drm_funcs = {
 	.unprepare = hx83102_unprepare,
 	.prepare   = hx83102_prepare,
 	.enable    = hx83102_enable,
+	.recover   = hx83102_recover,
 	.get_modes = hx83102_get_modes,
 	.get_orientation = hx83102_get_orientation,
 };
