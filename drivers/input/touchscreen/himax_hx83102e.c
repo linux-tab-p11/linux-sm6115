@@ -1283,17 +1283,13 @@ static const struct drm_panel_follower_funcs himax_panel_follower_funcs = {
 static void himax_usb_work(struct work_struct *work)
 {
 	struct himax_ts *ts = container_of(work, struct himax_ts, usb_work);
-	union power_supply_propval val = { 0 };
-	struct power_supply *psy;
 	bool present;
 
-	psy = power_supply_get_by_name("usb");
-	if (!psy)
-		return;
-	power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val);
-	power_supply_put(psy);
-
-	present = val.intval;
+	/*
+	 * Any external supply online: the charger (pmi632-charger) and the
+	 * Type-C source (tcpm) are named after their drivers, not "usb".
+	 */
+	present = power_supply_is_system_supplied() > 0;
 	if (present == ts->usb_present)
 		return;
 
@@ -1311,7 +1307,8 @@ static int himax_psy_notifier(struct notifier_block *nb, unsigned long event,
 	struct himax_ts *ts = container_of(nb, struct himax_ts, psy_nb);
 	struct power_supply *psy = data;
 
-	if (event == PSY_EVENT_PROP_CHANGED && !strcmp(psy->desc->name, "usb"))
+	if (event == PSY_EVENT_PROP_CHANGED &&
+	    psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
 		queue_work(ts->wq, &ts->usb_work);
 
 	return NOTIFY_DONE;
