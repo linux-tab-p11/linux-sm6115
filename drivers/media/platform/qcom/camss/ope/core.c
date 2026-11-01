@@ -3934,7 +3934,12 @@ static int ope_dqbuf(struct file *file, void *priv, struct v4l2_buffer *buf)
 	struct ope_ctx *ctx = ope_ctx_from_file(file);
 	struct vb2_queue *vq = ope_vq_from_file(file, ctx);
 
-	return vq ? vb2_dqbuf(vq, buf, file->f_flags & O_NONBLOCK) : -EINVAL;
+	if (!vq)
+		return -EINVAL;
+	if (vb2_queue_is_busy(vq, file))
+		return -EBUSY;
+
+	return vb2_dqbuf(vq, buf, file->f_flags & O_NONBLOCK);
 }
 
 static int ope_prepare_buf(struct file *file, void *priv, struct v4l2_buffer *buf)
@@ -4820,8 +4825,12 @@ static __poll_t ope_poll(struct file *file, poll_table *wait)
 	poll_wait(file, &vq->done_wq, wait);
 	poll_wait(file, &fh->wait, wait);
 
+	/*
+	 * The context is shared: buffers done on a queue another file handle
+	 * owns are not for this one, which could not dequeue them anyway.
+	 */
 	spin_lock_irqsave(&vq->done_lock, flags);
-	if (!list_empty(&vq->done_list)) {
+	if (!vb2_queue_is_busy(vq, file) && !list_empty(&vq->done_list)) {
 		if (V4L2_TYPE_IS_OUTPUT(vq->type))
 			rc |= EPOLLOUT | EPOLLWRNORM;
 		else
