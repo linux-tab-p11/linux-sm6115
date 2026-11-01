@@ -108,6 +108,16 @@ struct drm_panel_funcs {
 	int (*unprepare)(struct drm_panel *panel);
 
 	/**
+	 * @recover:
+	 *
+	 * Reset and initialize again an enabled panel whose controller hung,
+	 * without stopping the video stream: the supplies stay on.
+	 *
+	 * This function is optional.
+	 */
+	int (*recover)(struct drm_panel *panel);
+
+	/**
 	 * @get_modes:
 	 *
 	 * Add modes to the connector that the panel is attached to
@@ -332,6 +342,7 @@ void drm_panel_unprepare(struct drm_panel *panel);
 
 void drm_panel_enable(struct drm_panel *panel);
 void drm_panel_disable(struct drm_panel *panel);
+int drm_panel_recover(struct drm_panel *panel);
 
 int drm_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector);
 

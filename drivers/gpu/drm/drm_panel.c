@@ -342,6 +342,51 @@ exit:
 EXPORT_SYMBOL(drm_panel_disable);
 
 /**
+ * drm_panel_recover - reset and initialize again a hung panel
+ * @panel: DRM panel
+ *
+ * For a panel whose controller stopped working while enabled, as detected by
+ * a dependent device (the touch part of a touch and display driver IC). The
+ * followers are told the panel goes away and comes back, so they can restart
+ * their own part of the controller.
+ *
+ * Return: 0 on success, -EOPNOTSUPP without a recover callback, -EAGAIN when
+ * the panel is not enabled, or the error of the callback.
+ */
+int drm_panel_recover(struct drm_panel *panel)
+{
+	struct drm_panel_follower *follower;
+	int ret;
+
+	if (!panel || !panel->funcs || !panel->funcs->recover)
+		return -EOPNOTSUPP;
+
+	mutex_lock(&panel->follower_lock);
+
+	if (!panel->enabled) {
+		ret = -EAGAIN;
+		goto exit;
+	}
+
+	list_for_each_entry(follower, &panel->followers, list)
+		if (follower->funcs->panel_disabling)
+			follower->funcs->panel_disabling(follower);
+
+	ret = panel->funcs->recover(panel);
+	if (ret < 0)
+		dev_err(panel->dev, "recovery failed: %d\n", ret);
+
+	list_for_each_entry(follower, &panel->followers, list)
+		if (follower->funcs->panel_enabled)
+			follower->funcs->panel_enabled(follower);
+
+exit:
+	mutex_unlock(&panel->follower_lock);
+	return ret;
+}
+EXPORT_SYMBOL(drm_panel_recover);
+
+/**
  * drm_panel_get_modes - probe the available display modes of a panel
  * @panel: DRM panel
  * @connector: DRM connector
