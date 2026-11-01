@@ -123,6 +123,8 @@
 #define HX_EXCP_ED			0xed
 
 #define HX_RETRY			5
+/* Least time between two recoveries of the whole controller */
+#define HX_RECOVER_INTERVAL		(3 * HZ)
 
 struct himax_ts {
 	struct spi_device *spi;
@@ -139,6 +141,8 @@ struct himax_ts {
 	struct workqueue_struct *wq;
 	struct work_struct pm_work;
 	struct work_struct recovery_work;
+	struct work_struct panel_recover_work;
+	unsigned long recover_time;
 	struct work_struct usb_work;
 	struct delayed_work pen_leave_work;
 
@@ -1237,6 +1241,38 @@ static void himax_pm_work(struct work_struct *work)
 	}
 }
 
+/* Restart the touch part alone: load its firmware again */
+static void himax_reload(struct himax_ts *ts)
+{
+	if (!ts->active)
+		return;
+
+	disable_irq(ts->spi->irq);
+	himax_release_contacts(ts);
+	himax_start(ts);
+	enable_irq(ts->spi->irq);
+}
+
+/*
+ * The exception codes report a hang of the controller, whose display part
+ * stops too: the screen stays black with the backlight on, and reloading
+ * the touch firmware alone does not bring it back. Have the panel driver
+ * reset and initialize the whole controller; the panel follower callbacks
+ * then restart the touch part. Not on the touch workqueue: the follower
+ * callbacks flush it.
+ */
+static void himax_panel_recover_work(struct work_struct *work)
+{
+	struct himax_ts *ts = container_of(work, struct himax_ts,
+					   panel_recover_work);
+	int ret;
+
+	dev_warn(&ts->spi->dev, "controller hung, initializing the panel again\n");
+	ret = drm_panel_recover(ts->panel_follower.panel);
+	if (ret == -EOPNOTSUPP)
+		himax_reload(ts);
+}
+
 static void himax_recovery_work(struct work_struct *work)
 {
 	struct himax_ts *ts = container_of(work, struct himax_ts,
@@ -1245,10 +1281,17 @@ static void himax_recovery_work(struct work_struct *work)
 	if (!ts->active)
 		return;
 
-	disable_irq(ts->spi->irq);
-	himax_release_contacts(ts);
-	himax_start(ts);
-	enable_irq(ts->spi->irq);
+	if (!ts->panel_follower.panel) {
+		himax_reload(ts);
+		return;
+	}
+
+	/* The controller keeps reporting exceptions until it is reset */
+	if (ts->recover_time &&
+	    time_before(jiffies, ts->recover_time + HX_RECOVER_INTERVAL))
+		return;
+	ts->recover_time = jiffies;
+	schedule_work(&ts->panel_recover_work);
 }
 
 static int himax_panel_enabled(struct drm_panel_follower *follower)
@@ -1430,6 +1473,7 @@ static int himax_parse_dt(struct himax_ts *ts)
 static void himax_shutdown_events(struct himax_ts *ts)
 {
 	power_supply_unreg_notifier(&ts->psy_nb);
+	cancel_work_sync(&ts->panel_recover_work);
 	if (ts->panel_follower.panel) {
 		drm_panel_remove_follower(&ts->panel_follower);
 		ts->panel_follower.panel = NULL;
@@ -1466,6 +1510,7 @@ static int himax_probe(struct spi_device *spi)
 	mutex_init(&ts->lock);
 	INIT_WORK(&ts->pm_work, himax_pm_work);
 	INIT_WORK(&ts->recovery_work, himax_recovery_work);
+	INIT_WORK(&ts->panel_recover_work, himax_panel_recover_work);
 	INIT_WORK(&ts->usb_work, himax_usb_work);
 	INIT_DELAYED_WORK(&ts->pen_leave_work, himax_pen_leave_work);
 	ts->panel_follower.funcs = &himax_panel_follower_funcs;
