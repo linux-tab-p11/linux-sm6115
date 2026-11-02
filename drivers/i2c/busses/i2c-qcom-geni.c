@@ -19,6 +19,7 @@
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/soc/qcom/geni-se.h>
@@ -146,6 +147,7 @@ struct geni_i2c_dev {
 	void *gpi_bounce;
 	dma_addr_t gpi_bounce_dma;
 	bool gpi_dump_next;
+	struct pm_qos_request pm_qos;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
 	struct geni_i2c_gpi_multi_desc_xfer i2c_multi_desc_config;
@@ -1390,6 +1392,8 @@ static void geni_i2c_remove(struct platform_device *pdev)
 
 	i2c_del_adapter(&gi2c->adap);
 	release_gpi_dma(gi2c);
+	if (cpu_latency_qos_request_active(&gi2c->pm_qos))
+		cpu_latency_qos_remove_request(&gi2c->pm_qos);
 }
 
 static void geni_i2c_shutdown(struct platform_device *pdev)
@@ -1400,6 +1404,14 @@ static void geni_i2c_shutdown(struct platform_device *pdev)
 	i2c_mark_adapter_suspended(&gi2c->adap);
 }
 
+/*
+ * While the controller is in use, keep the CPUs out of the idle states that
+ * take longer to leave than a transfer takes on the wire: on SM6115 leaving
+ * the power collapse takes about 700 us, and waiting for the completion
+ * interrupt in it made each transfer last several times longer.
+ */
+#define GENI_I2C_CPU_LATENCY_US		100
+
 static int __maybe_unused geni_i2c_runtime_suspend(struct device *dev)
 {
 	int ret = 0;
@@ -1407,10 +1419,14 @@ static int __maybe_unused geni_i2c_runtime_suspend(struct device *dev)
 
 	disable_irq(gi2c->irq);
 
+	if (cpu_latency_qos_request_active(&gi2c->pm_qos))
+		cpu_latency_qos_remove_request(&gi2c->pm_qos);
+
 	if (gi2c->dev_data->power_off) {
 		ret = gi2c->dev_data->power_off(&gi2c->se);
 		if (ret) {
 			enable_irq(gi2c->irq);
+			cpu_latency_qos_add_request(&gi2c->pm_qos, GENI_I2C_CPU_LATENCY_US);
 			return ret;
 		}
 	}
@@ -1430,6 +1446,8 @@ static int __maybe_unused geni_i2c_runtime_resume(struct device *dev)
 	}
 
 	enable_irq(gi2c->irq);
+
+	cpu_latency_qos_add_request(&gi2c->pm_qos, GENI_I2C_CPU_LATENCY_US);
 
 	return 0;
 }
