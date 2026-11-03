@@ -229,6 +229,7 @@ struct qca_serdev {
 	u32 oper_speed;
 	bool bdaddr_property_broken;
 	bool support_hfp_hw_offload;
+	bool power_cycled;
 	const char *firmware_name[2];
 };
 
@@ -1969,6 +1970,37 @@ static int qca_setup(struct hci_uart *hu)
 	bt_dev_info(hdev, "setting up %s", soc_name);
 
 	qca->memdump_state = QCA_MEMDUMP_IDLE;
+
+	/*
+	 * A WCN399x left powered by the bootloader ignores the first power on
+	 * pulse, and only answers after it was powered off for a while: the
+	 * first version read always timed out (2 s) and the retry below
+	 * succeeded. Power cycle it once before the first attempt instead.
+	 */
+	switch (soc_type) {
+	case QCA_WCN3950:
+	case QCA_WCN3988:
+	case QCA_WCN3990:
+	case QCA_WCN3991:
+	case QCA_WCN3998:
+		if (!qcadev || qcadev->power_cycled)
+			break;
+		qcadev->power_cycled = true;
+
+		if (qca_power_on(hdev))
+			break;
+		qca_power_off(hu);
+		msleep(1000);
+		serdev_device_close(hu->serdev);
+		ret = serdev_device_open(hu->serdev);
+		if (ret) {
+			bt_dev_err(hdev, "failed to open port");
+			return ret;
+		}
+		break;
+	default:
+		break;
+	}
 
 retry:
 	ret = qca_power_on(hdev);
