@@ -3350,6 +3350,7 @@
 
 			power-domains = <&rpmpd SM6115_VDD_LPI_CX>,
 					<&rpmpd SM6115_VDD_LPI_MX>;
+			power-domain-names = "lcx", "lmx";
 
 			memory-region = <&pil_adsp_mem>;
 
