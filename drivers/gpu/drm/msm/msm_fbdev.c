@@ -5,6 +5,11 @@
  */
 
 #include <linux/fb.h>
+#include <linux/io.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_crtc_helper.h>
@@ -79,6 +84,107 @@ static int msm_fbdev_fb_dirty(struct drm_fb_helper *helper,
 	}
 
 	return 0;
+}
+
+/*
+ * The bootloader leaves its splash image in the framebuffer described by a
+ * simple-framebuffer node, in reserved memory. Start the fbdev buffer with
+ * it, so that the picture stays the same when this driver takes over from
+ * simpledrm instead of going black until userspace draws. A "rotation" of
+ * 180 in the node says that the bootloader scans the buffer upside down.
+ */
+static bool msm_fbdev_copy_splash(void *dst, u32 pitch, u32 width, u32 height,
+				  u32 fourcc)
+{
+	struct device_node *np;
+	struct resource res;
+	u32 w, h, stride, rotation = 0, x, y;
+	const char *format;
+	bool copied = false;
+	void *src;
+
+	if (fourcc != DRM_FORMAT_XRGB8888)
+		return false;
+
+	np = of_find_compatible_node(NULL, NULL, "simple-framebuffer");
+	if (!np)
+		return false;
+
+	if (of_address_to_resource(np, 0, &res) ||
+	    of_property_read_u32(np, "width", &w) ||
+	    of_property_read_u32(np, "height", &h) ||
+	    of_property_read_u32(np, "stride", &stride) ||
+	    of_property_read_string(np, "format", &format))
+		goto out;
+
+	of_property_read_u32(np, "rotation", &rotation);
+
+	if (w != width || h != height || stride < w * 4 ||
+	    (rotation != 0 && rotation != 180) ||
+	    resource_size(&res) < (resource_size_t)stride * h ||
+	    (strcmp(format, "a8r8g8b8") && strcmp(format, "x8r8g8b8")))
+		goto out;
+
+	src = memremap(res.start, resource_size(&res), MEMREMAP_WC);
+	if (!src)
+		goto out;
+
+	for (y = 0; y < h; y++) {
+		if (!rotation) {
+			memcpy(dst + y * pitch, src + y * stride, w * 4);
+			continue;
+		}
+
+		u32 *d = dst + y * pitch;
+		const u32 *s = src + (h - 1 - y) * stride;
+
+		for (x = 0; x < w; x++)
+			d[x] = s[w - 1 - x];
+	}
+
+	memunmap(src);
+	copied = true;
+out:
+	of_node_put(np);
+	return copied;
+}
+
+struct msm_fbdev_splash {
+	struct work_struct work;
+	struct drm_fb_helper *helper;
+};
+
+static void msm_fbdev_splash_work(struct work_struct *work)
+{
+	struct msm_fbdev_splash *splash =
+		container_of(work, struct msm_fbdev_splash, work);
+	struct drm_device *dev = splash->helper->dev;
+
+	drm_fb_helper_restore_fbdev_mode_unlocked(splash->helper, false);
+	drm_dev_put(dev);
+	kfree(splash);
+}
+
+/*
+ * Without fbcon nothing sets a mode on the fbdev buffer, and the display
+ * stays off until userspace commits: show the splash right away. The commit
+ * gives way to a DRM master, if one is already there.
+ */
+static void msm_fbdev_show_splash(struct drm_fb_helper *helper)
+{
+	struct msm_fbdev_splash *splash;
+
+	if (IS_ENABLED(CONFIG_FRAMEBUFFER_CONSOLE))
+		return;
+
+	splash = kzalloc(sizeof(*splash), GFP_KERNEL);
+	if (!splash)
+		return;
+
+	splash->helper = helper;
+	drm_dev_get(helper->dev);
+	INIT_WORK(&splash->work, msm_fbdev_splash_work);
+	schedule_work(&splash->work);
 }
 
 static const struct drm_fb_helper_funcs msm_fbdev_helper_funcs = {
@@ -167,6 +273,10 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 	fbi->screen_size = bo->size;
 	fbi->fix.smem_start = paddr;
 	fbi->fix.smem_len = bo->size;
+
+	if (msm_fbdev_copy_splash(fbi->screen_buffer, pitch, sizes->surface_width,
+				  sizes->surface_height, fourcc))
+		msm_fbdev_show_splash(helper);
 
 	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
 	DBG("allocated %dx%d fb", buffer->fb->width, buffer->fb->height);
