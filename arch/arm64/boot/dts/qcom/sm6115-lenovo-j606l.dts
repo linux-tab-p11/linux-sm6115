@@ -873,6 +873,17 @@
 /* Keyboard cover MCUs behind the pogo pins */
 &i2c0 {
 	clock-frequency = <400000>;
+	/*
+	 * Bandwidth in the active set only: the controller keeps its votes while
+	 * runtime suspended and resumes without waiting for the RPM, so the
+	 * touchpad report is read as soon as it raises the interrupt.
+	 */
+	interconnects = <&clk_virt MASTER_QUP_CORE_0 RPM_ACTIVE_TAG
+			 &clk_virt SLAVE_QUP_CORE_0 RPM_ACTIVE_TAG>,
+			<&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &config_noc SLAVE_QUP_0 RPM_ACTIVE_TAG>,
+			<&system_noc MASTER_QUP_0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 	status = "okay";
 
 	/* USB-C port controller; the Type-C block of the PMI632 is unused */
@@ -984,6 +995,17 @@
 
 &i2c1 {
 	clock-frequency = <400000>;
+	/*
+	 * Bandwidth in the active set only: the controller keeps its votes while
+	 * runtime suspended and resumes without waiting for the RPM, so the
+	 * keyboard report is read as soon as it raises the interrupt.
+	 */
+	interconnects = <&clk_virt MASTER_QUP_CORE_0 RPM_ACTIVE_TAG
+			 &clk_virt SLAVE_QUP_CORE_0 RPM_ACTIVE_TAG>,
+			<&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &config_noc SLAVE_QUP_0 RPM_ACTIVE_TAG>,
+			<&system_noc MASTER_QUP_0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 	pinctrl-names = "default", "gpio";
 	pinctrl-1 = <&qup_i2c1_gpio>;
 	scl-gpios = <&tlmm 5 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
