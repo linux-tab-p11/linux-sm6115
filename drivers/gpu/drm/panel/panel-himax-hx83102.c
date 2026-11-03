@@ -1405,7 +1405,11 @@ static int hx83102_panel_add(struct hx83102 *ctx)
 	if (IS_ERR(ctx->pp1800))
 		return PTR_ERR(ctx->pp1800);
 
-	ctx->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+	/*
+	 * Leave the panel as the bootloader left it: prepare() resets it anyway,
+	 * and until then it keeps showing the splash screen.
+	 */
+	ctx->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_ASIS);
 	if (IS_ERR(ctx->enable_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->enable_gpio), "Cannot get enable GPIO\n");
 
