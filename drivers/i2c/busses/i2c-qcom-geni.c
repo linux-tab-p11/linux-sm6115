@@ -148,6 +148,7 @@ struct geni_i2c_dev {
 	dma_addr_t gpi_bounce_dma;
 	bool gpi_dump_next;
 	struct pm_qos_request pm_qos;
+	bool icc_kept;
 	bool is_tx_multi_desc_xfer;
 	u32 num_msgs;
 	struct geni_i2c_gpi_multi_desc_xfer i2c_multi_desc_config;
@@ -1346,6 +1347,17 @@ static int geni_i2c_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	/*
+	 * Bandwidth votes limited to the active set cost nothing while the
+	 * application processors sleep: keep them across runtime suspend, so
+	 * that resuming does not wait for three round trips to the RPM (about
+	 * 16 ms on SM6115). Devices that report events, like an HID keyboard,
+	 * expect their report to be read promptly after they raise the
+	 * interrupt.
+	 */
+	gi2c->icc_kept = gi2c->dev_data->power_on == geni_se_resources_activate &&
+			 geni_icc_active_only(&gi2c->se);
+
 	/* Keep interrupts disabled initially to allow for low-power modes */
 	ret = devm_request_irq(dev, gi2c->irq, geni_i2c_irq, IRQF_NO_AUTOEN,
 			       dev_name(dev), gi2c);
@@ -1408,7 +1420,13 @@ static void geni_i2c_shutdown(struct platform_device *pdev)
  * While the controller is in use, keep the CPUs out of the idle states that
  * take longer to leave than a transfer takes on the wire: on SM6115 leaving
  * the power collapse takes about 700 us, and waiting for the completion
- * interrupt in it made each transfer last several times longer.
+ * interrupt in it made each transfer last several times longer. Resuming
+ * waits for the RPM to acknowledge the bandwidth votes, so the request
+ * starts before powering on.
+ *
+ * The request also keeps the application processors from sleeping as a
+ * whole while the controller is powered, which is what makes it safe to
+ * vote for bandwidth in the active set only (see geni_i2c_probe()).
  */
 #define GENI_I2C_CPU_LATENCY_US		100
 
@@ -1419,17 +1437,17 @@ static int __maybe_unused geni_i2c_runtime_suspend(struct device *dev)
 
 	disable_irq(gi2c->irq);
 
+	if (gi2c->icc_kept)
+		ret = geni_se_resources_off(&gi2c->se);
+	else if (gi2c->dev_data->power_off)
+		ret = gi2c->dev_data->power_off(&gi2c->se);
+	if (ret) {
+		enable_irq(gi2c->irq);
+		return ret;
+	}
+
 	if (cpu_latency_qos_request_active(&gi2c->pm_qos))
 		cpu_latency_qos_remove_request(&gi2c->pm_qos);
-
-	if (gi2c->dev_data->power_off) {
-		ret = gi2c->dev_data->power_off(&gi2c->se);
-		if (ret) {
-			enable_irq(gi2c->irq);
-			cpu_latency_qos_add_request(&gi2c->pm_qos, GENI_I2C_CPU_LATENCY_US);
-			return ret;
-		}
-	}
 
 	return 0;
 }
@@ -1439,15 +1457,18 @@ static int __maybe_unused geni_i2c_runtime_resume(struct device *dev)
 	int ret = 0;
 	struct geni_i2c_dev *gi2c = dev_get_drvdata(dev);
 
-	if (gi2c->dev_data->power_on) {
+	cpu_latency_qos_add_request(&gi2c->pm_qos, GENI_I2C_CPU_LATENCY_US);
+
+	if (gi2c->icc_kept)
+		ret = geni_se_resources_on(&gi2c->se);
+	else if (gi2c->dev_data->power_on)
 		ret = gi2c->dev_data->power_on(&gi2c->se);
-		if (ret)
-			return ret;
+	if (ret) {
+		cpu_latency_qos_remove_request(&gi2c->pm_qos);
+		return ret;
 	}
 
 	enable_irq(gi2c->irq);
-
-	cpu_latency_qos_add_request(&gi2c->pm_qos, GENI_I2C_CPU_LATENCY_US);
 
 	return 0;
 }

@@ -27,6 +27,7 @@ EXPORT_TRACEPOINT_SYMBOL_GPL(geni_se_regs);
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/soc/qcom/geni-se.h>
+#include <dt-bindings/interconnect/qcom,rpm-icc.h>
 
 /**
  * DOC: Overview
@@ -999,6 +1000,43 @@ void geni_icc_set_tag(struct geni_se *se, u32 tag)
 		icc_set_tag(se->icc_paths[i].path, tag);
 }
 EXPORT_SYMBOL_GPL(geni_icc_set_tag);
+
+/**
+ * geni_icc_active_only() - Check if the SE votes only while the CPUs are active
+ * @se:	Pointer to the concerned serial engine.
+ *
+ * Return: true if every endpoint of the SE's interconnect paths carries the
+ * tag that limits the vote to the active set (RPM_ACTIVE_TAG on RPM, the
+ * same bit as QCOM_ICC_TAG_AMC on RPMh). The interconnect provider then drops
+ * the vote by itself when the application processors sleep, so a protocol
+ * driver can keep it while runtime suspended and spare the round trips to the
+ * RPM when it resumes.
+ */
+bool geni_icc_active_only(struct geni_se *se)
+{
+	struct device_node *np = se->dev->of_node;
+	struct of_phandle_args args;
+	int i, n;
+
+	if (!np)
+		return false;
+
+	n = of_count_phandle_with_args(np, "interconnects", "#interconnect-cells");
+	if (n <= 0)
+		return false;
+
+	for (i = 0; i < n; i++) {
+		if (of_parse_phandle_with_args(np, "interconnects",
+					       "#interconnect-cells", i, &args))
+			return false;
+		of_node_put(args.np);
+		if (args.args_count < 2 || args.args[1] != RPM_ACTIVE_TAG)
+			return false;
+	}
+
+	return true;
+}
+EXPORT_SYMBOL_GPL(geni_icc_active_only);
 
 /* To do: Replace this by icc_bulk_enable once it's implemented in ICC core */
 int geni_icc_enable(struct geni_se *se)
