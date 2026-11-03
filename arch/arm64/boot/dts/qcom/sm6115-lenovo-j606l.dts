@@ -871,6 +871,11 @@
 };
 
 /* Keyboard cover MCUs behind the pogo pins */
+/* The bootloader scans its splash framebuffer upside down (msm_fbdev.c) */
+&framebuffer0 {
+	rotation = <180>;
+};
+
 &i2c0 {
 	clock-frequency = <400000>;
 	/*
