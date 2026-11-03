@@ -687,6 +687,35 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
 	return 0;
 }
 
+/*
+ * The interrupts are requested with a trigger of their own, which replaces
+ * the type of the mapping made from the device tree: a later probe, after
+ * the controller was unbound (for instance when the DSP restarts), could not
+ * map them again ("type mismatch"). Dispose of the mapping once the
+ * interrupt has been freed.
+ */
+static void qcom_swrm_dispose_irq(void *data)
+{
+	irq_dispose_mapping((unsigned long)data);
+}
+
+static int qcom_swrm_get_irq(struct device *dev, int index)
+{
+	int irq, ret;
+
+	irq = of_irq_get(dev->of_node, index);
+	if (irq <= 0)
+		return irq;
+
+	/* Registered before the request: runs after the interrupt is freed */
+	ret = devm_add_action_or_reset(dev, qcom_swrm_dispose_irq,
+				       (void *)(unsigned long)irq);
+	if (ret)
+		return ret;
+
+	return irq;
+}
+
 static irqreturn_t qcom_swrm_wake_irq_handler(int irq, void *dev_id)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_id;
@@ -1593,7 +1622,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 		}
 	}
 
-	ctrl->irq = of_irq_get(dev->of_node, 0);
+	ctrl->irq = qcom_swrm_get_irq(dev, 0);
 	if (ctrl->irq < 0) {
 		ret = ctrl->irq;
 		goto err_init;
@@ -1652,7 +1681,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 		goto err_clk;
 	}
 
-	ctrl->wake_irq = of_irq_get(dev->of_node, 1);
+	ctrl->wake_irq = qcom_swrm_get_irq(dev, 1);
 	if (ctrl->wake_irq > 0) {
 		ret = devm_request_threaded_irq(dev, ctrl->wake_irq, NULL,
 						qcom_swrm_wake_irq_handler,
@@ -1704,7 +1733,10 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
 	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
+	/* Disabled on unbind: the controller can be bound again */
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		goto err_master_add;
 
 #ifdef CONFIG_DEBUG_FS
 	ctrl->debugfs = debugfs_create_dir("qualcomm-sdw", ctrl->bus.debugfs);
@@ -1727,7 +1759,10 @@ static void qcom_swrm_remove(struct platform_device *pdev)
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
 
 	sdw_bus_master_delete(&ctrl->bus);
-	clk_disable_unprepare(ctrl->hclk);
+
+	/* Runtime suspend already stopped the clock */
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		clk_disable_unprepare(ctrl->hclk);
 }
 
 static int __maybe_unused swrm_runtime_resume(struct device *dev)
@@ -1740,7 +1775,17 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 			disable_irq_nosync(ctrl->wake_irq);
 	}
 
-	clk_prepare_enable(ctrl->hclk);
+	/*
+	 * The bus clock can be missing, for instance while the DSP providing
+	 * its parents restarts: leave the registers alone then.
+	 */
+	ret = clk_prepare_enable(ctrl->hclk);
+	if (ret) {
+		dev_err(dev, "cannot enable the bus clock: %d\n", ret);
+		if (ctrl->wake_irq > 0)
+			enable_irq(ctrl->wake_irq);
+		return ret;
+	}
 
 	if (ctrl->clock_stop_not_supported) {
 		reinit_completion(&ctrl->enumeration);
