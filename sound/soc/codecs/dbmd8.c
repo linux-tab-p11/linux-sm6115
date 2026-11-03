@@ -74,8 +74,13 @@ static const char * const dbmd8_usecase[] = {
 	"007W00000055", "01fw0000", "011w0e10", "011w1eee", "011w22ee",
 	"011w3ee3", "011w4eee", "011w5e10", "011w6eee", "011w7eee", "013wffff",
 	"024w0a48", "025w0267", "016w8d8b",
-	/* detection mode, then buffering (streaming) */
-	"00dw0000", "005r", "031w0304", "", "00dw0000", "005r", "305w0000",
+	/*
+	 * Detection mode, then buffering (streaming). The stock driver starts
+	 * the ADC in between and switches about 200 ms later; without the
+	 * pause the stream sometimes did not start
+	 */
+	"00dw0000", "005r", "031w0304", "", "00dw0000", "005r", "", "", "", "",
+	"305w0000",
 	"038r", "038w0000", "038r", "00dw0000", "005r", "031w0304", "00dw0000",
 	"005r",
 };
@@ -141,11 +146,16 @@ static int dbmd8_boot_cmd(struct dbmd8 *dbmd8, const u8 *cmd, size_t len,
 	return dbmd8_read(dbmd8, ans, ans_len, speed);
 }
 
+static bool trace;
+module_param(trace, bool, 0644);
+MODULE_PARM_DESC(trace, "Log the register commands and the wakeup line");
+
 /* ASCII register command; a read returns the value */
-static int dbmd8_cmd(struct dbmd8 *dbmd8, const char *cmd)
+static int __dbmd8_cmd(struct dbmd8 *dbmd8, const char *cmd)
 {
 	size_t len = strlen(cmd);
 	char val_str[5];
+	unsigned int tries;
 	u8 ans[5];
 	u16 val;
 	int ret;
@@ -155,25 +165,43 @@ static int dbmd8_cmd(struct dbmd8 *dbmd8, const char *cmd)
 		return 0;
 	}
 
+	/* The stock driver leaves about 2 ms between commands */
 	ret = dbmd8_write(dbmd8, cmd, len, DBMD8_SPEED_CMD);
-	usleep_range(1000, 1100);
+	usleep_range(2000, 2200);
 	if (ret || cmd[len - 1] != 'r')
 		return ret;
 
-	ret = dbmd8_read(dbmd8, ans, sizeof(ans), DBMD8_SPEED_CMD);
-	if (ret)
-		return ret;
+	/*
+	 * Busy, for instance right after a long configuration, the chip
+	 * answers zeros for a while: read the answer again
+	 */
+	for (tries = 0; tries < 5; tries++) {
+		if (tries)
+			msleep(10);
 
-	/* The first byte is a leftover of the command */
-	memcpy(val_str, ans + 1, 4);
-	val_str[4] = 0;
-	ret = kstrtou16(val_str, 16, &val);
-	if (ret) {
-		dev_err(dbmd8->dev, "bad answer to %s: %*ph\n", cmd, 4, ans + 1);
-		return ret;
+		ret = dbmd8_read(dbmd8, ans, sizeof(ans), DBMD8_SPEED_CMD);
+		if (ret)
+			return ret;
+
+		/* The first byte is a leftover of the command */
+		memcpy(val_str, ans + 1, 4);
+		val_str[4] = 0;
+		if (!kstrtou16(val_str, 16, &val))
+			return val;
 	}
 
-	return val;
+	dev_err(dbmd8->dev, "bad answer to %s: %*ph\n", cmd, 4, ans + 1);
+	return -EINVAL;
+}
+
+static int dbmd8_cmd(struct dbmd8 *dbmd8, const char *cmd)
+{
+	int ret = __dbmd8_cmd(dbmd8, cmd);
+
+	if (trace)
+		dev_info(dbmd8->dev, "cmd %s -> %d (%04x)\n", cmd, ret,
+			 ret > 0 ? ret : 0);
+	return ret;
 }
 
 static int dbmd8_write_reg(struct dbmd8 *dbmd8, unsigned int reg,
@@ -246,12 +274,16 @@ static int dbmd8_idle(struct dbmd8 *dbmd8)
 
 static void dbmd8_wake(struct dbmd8 *dbmd8)
 {
+	if (trace)
+		dev_info(dbmd8->dev, "wake\n");
 	gpiod_set_value_cansleep(dbmd8->wakeup, 1);
 	msleep(50);
 }
 
 static int dbmd8_sleep(struct dbmd8 *dbmd8)
 {
+	if (trace)
+		dev_info(dbmd8->dev, "sleep\n");
 	gpiod_set_value_cansleep(dbmd8->wakeup, 0);
 	msleep(25);
 
