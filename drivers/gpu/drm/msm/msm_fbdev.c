@@ -166,15 +166,17 @@ static void msm_fbdev_splash_work(struct work_struct *work)
 }
 
 /*
- * Without fbcon nothing sets a mode on the fbdev buffer, and the display
- * stays off until userspace commits: show the splash right away. The commit
- * gives way to a DRM master, if one is already there.
+ * Without fbcon, or until a deferred fbcon takes over at the first console
+ * output, nothing sets a mode on the fbdev buffer, and the display stays off
+ * until userspace commits: show the splash right away. The commit gives way
+ * to a DRM master, if one is already there.
  */
 static void msm_fbdev_show_splash(struct drm_fb_helper *helper)
 {
 	struct msm_fbdev_splash *splash;
 
-	if (IS_ENABLED(CONFIG_FRAMEBUFFER_CONSOLE))
+	if (IS_ENABLED(CONFIG_FRAMEBUFFER_CONSOLE) &&
+	    !IS_ENABLED(CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER))
 		return;
 
 	splash = kzalloc(sizeof(*splash), GFP_KERNEL);
