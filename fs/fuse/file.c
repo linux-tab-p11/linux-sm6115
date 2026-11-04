@@ -2410,7 +2410,7 @@ static int fuse_file_mmap(struct file *file, struct vm_area_struct *vma)
 	 * across both are not coherent, but cached maps and io through the
 	 * backing file are.
 	 */
-	else if (!IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) &&
+	else if (!fuse_passthrough_android() &&
 		 fuse_inode_backing(get_fuse_inode(inode)))
 		return -ENODEV;
 

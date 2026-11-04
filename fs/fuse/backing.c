@@ -88,7 +88,7 @@ static bool fuse_backing_allowed(struct fuse_conn *fc)
 {
 	if (!fc->passthrough)
 		return false;
-	return IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) || capable(CAP_SYS_ADMIN);
+	return fuse_passthrough_android() || capable(CAP_SYS_ADMIN);
 }
 
 int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map)

@@ -1339,4 +1339,22 @@ extern void fuse_sysctl_unregister(void);
 #define fuse_sysctl_unregister()	do { } while (0)
 #endif /* CONFIG_SYSCTL */
 
+/*
+ * Passthrough as the Android kernels do it (CONFIG_FUSE_PASSTHROUGH_ANDROID),
+ * only when asked on the command line (fuse.android_passthrough=1): the same
+ * kernel then keeps the upstream rules on other systems.
+ */
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+extern bool fuse_android_passthrough;
+static inline bool fuse_passthrough_android(void)
+{
+	return READ_ONCE(fuse_android_passthrough);
+}
+#else
+static inline bool fuse_passthrough_android(void)
+{
+	return false;
+}
+#endif
+
 #endif /* _FS_FUSE_I_H */
