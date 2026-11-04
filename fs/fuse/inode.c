@@ -38,6 +38,14 @@ static int set_global_limit(const char *val, const struct kernel_param *kp);
 unsigned int fuse_max_pages_limit = 256;
 /* default is no timeout */
 
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+/* Set once at boot: the rules of the open files depend on it */
+bool fuse_android_passthrough;
+module_param_named(android_passthrough, fuse_android_passthrough, bool, 0444);
+MODULE_PARM_DESC(android_passthrough,
+ "Passthrough as the Android kernels do it: backing files without CAP_SYS_ADMIN, with the writeback cache");
+#endif
+
 unsigned int max_user_bgreq;
 module_param_call(max_user_bgreq, set_global_limit, param_get_uint,
 		  &max_user_bgreq, 0644);
@@ -1505,7 +1513,7 @@ static void process_init_reply(struct fuse_args *args, int error)
 			    (flags & (FUSE_PASSTHROUGH | FUSE_PASSTHROUGH_V2)) &&
 			    arg->max_stack_depth > 0 &&
 			    arg->max_stack_depth <= FILESYSTEM_MAX_STACK_DEPTH &&
-			    (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH_ANDROID) ||
+			    (fuse_passthrough_android() ||
 			     !(flags & FUSE_WRITEBACK_CACHE)))  {
 				fc->passthrough = 1;
 				fc->max_stack_depth = arg->max_stack_depth;
@@ -2293,9 +2301,11 @@ static int fuse_sysfs_init(void)
 		goto out_fuse_unregister;
 
 #ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
-	err = sysfs_create_group(fuse_kobj, &fuse_features_group);
-	if (err)
-		goto out_connections;
+	if (fuse_passthrough_android()) {
+		err = sysfs_create_group(fuse_kobj, &fuse_features_group);
+		if (err)
+			goto out_connections;
+	}
 #endif
 
 	return 0;
@@ -2313,7 +2323,8 @@ static int fuse_sysfs_init(void)
 static void fuse_sysfs_cleanup(void)
 {
 #ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
-	sysfs_remove_group(fuse_kobj, &fuse_features_group);
+	if (fuse_passthrough_android())
+		sysfs_remove_group(fuse_kobj, &fuse_features_group);
 #endif
 	sysfs_remove_mount_point(fuse_kobj, "connections");
 	kobject_put(fuse_kobj);

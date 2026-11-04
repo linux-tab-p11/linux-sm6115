@@ -1430,4 +1430,22 @@ int fuse_ext_map_mmap(struct file *file, struct vm_area_struct *vma);
 bool fuse_ext_map_is_dax(struct fuse_backing *fb);
 int fuse_ext_map_populate(struct fuse_conn *fc, struct fuse_notify_backing_map_out *arg,
 			  struct fuse_extent *ext);
+/*
+ * Passthrough as the Android kernels do it (CONFIG_FUSE_PASSTHROUGH_ANDROID),
+ * only when asked on the command line (fuse.android_passthrough=1): the same
+ * kernel then keeps the upstream rules on other systems.
+ */
+#ifdef CONFIG_FUSE_PASSTHROUGH_ANDROID
+extern bool fuse_android_passthrough;
+static inline bool fuse_passthrough_android(void)
+{
+	return READ_ONCE(fuse_android_passthrough);
+}
+#else
+static inline bool fuse_passthrough_android(void)
+{
+	return false;
+}
+#endif
+
 #endif /* _FS_FUSE_I_H */
