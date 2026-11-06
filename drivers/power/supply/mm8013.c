@@ -235,6 +235,11 @@ static const struct power_supply_desc mm8013_desc = {
 	.properties		= mm8013_battery_props,
 	.num_properties		= ARRAY_SIZE(mm8013_battery_props),
 	.get_property		= mm8013_get_property,
+	/*
+	 * The gauge raises no interrupt: when its charger changes, tell
+	 * userspace that the battery state may have changed too
+	 */
+	.external_power_changed	= power_supply_changed,
 };
 
 static const struct regmap_config mm8013_regmap_config = {
