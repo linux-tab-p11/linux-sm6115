@@ -999,7 +999,7 @@ static int smb_get_property(struct power_supply *psy,
 			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
 		return 0;
 	default:
-		dev_err(chip->dev, "invalid property: %d\n", psp);
+		/* The power supply core asks every supply for its scope */
 		return -EINVAL;
 	}
 }
