@@ -13,6 +13,9 @@
  *    the touchpad, as the cover is attached or detached;
  *  - reports SW_TABLET_MODE while the keyboard is detached, or folded
  *    against the screen or the back of the tablet;
+ *  - reports KEY_F23 and KEY_F22 (touchpad off and on) when the MCU
+ *    suspends or resumes the touchpad: it does so by itself on Ctrl+Shift+T,
+ *    and the T key never reaches the host;
  *  - maps the Lenovo specific consumer usages to standard key codes.
  */
 
@@ -45,6 +48,7 @@ struct lenovo_pogo {
 	u8 status;
 	bool status_valid;
 	bool kbd_present;
+	bool tp_suspended;
 	struct device *touchpad;	/* I2C device, while unbound */
 	bool removing;
 };
@@ -117,6 +121,42 @@ static void lenovo_pogo_set_keyboard(struct lenovo_pogo *pogo, bool present)
 	}
 }
 
+/*
+ * The MCU suspends the touchpad by itself on Ctrl+Shift+T, and resumes it
+ * on the next one: the touchpad then stops raising interrupts, and looks
+ * broken. Tell user space with a key press, as a laptop touchpad toggle
+ * key would, so that it can show the state.
+ *
+ * The state is only meaningful while the cover is attached; it is kept
+ * while detached, and reported again on attach if it changed meanwhile.
+ * The MCU does not report the state at probe: assume the touchpad works.
+ */
+static void lenovo_pogo_report_tp_suspend(struct lenovo_pogo *pogo, u8 status)
+{
+	bool suspended = status & POGO_STATUS_TP_SUSPEND;
+	unsigned int code;
+
+	if (!(status & POGO_STATUS_KB_CONNECT) ||
+	    suspended == pogo->tp_suspended)
+		return;
+
+	hid_info(pogo->hdev, "touchpad %s by the keyboard cover\n",
+		 suspended ? "disabled" : "enabled");
+
+	/*
+	 * Not KEY_TOUCHPAD_OFF and KEY_TOUCHPAD_ON: above 255, XKB never
+	 * sees them. The keyboard database maps F23 and F22 to
+	 * XF86TouchpadOff and XF86TouchpadOn, as for laptop hotkeys.
+	 */
+	code = suspended ? KEY_F23 : KEY_F22;
+	input_report_key(pogo->switch_input, code, 1);
+	input_sync(pogo->switch_input);
+	input_report_key(pogo->switch_input, code, 0);
+	input_sync(pogo->switch_input);
+
+	pogo->tp_suspended = suspended;
+}
+
 static void lenovo_pogo_status_work(struct work_struct *work)
 {
 	struct lenovo_pogo *pogo = container_of(to_delayed_work(work),
@@ -135,6 +175,8 @@ static void lenovo_pogo_status_work(struct work_struct *work)
 	input_report_switch(pogo->switch_input, SW_TABLET_MODE,
 			    !present || (status & POGO_STATUS_KB_HALL));
 	input_sync(pogo->switch_input);
+
+	lenovo_pogo_report_tp_suspend(pogo, status);
 
 	if (present == pogo->kbd_present)
 		return;
@@ -251,6 +293,8 @@ static int lenovo_pogo_switch_init(struct lenovo_pogo *pogo)
 	input->id.product = hdev->product;
 	input->id.version = hdev->version;
 	input_set_capability(input, EV_SW, SW_TABLET_MODE);
+	input_set_capability(input, EV_KEY, KEY_F22);
+	input_set_capability(input, EV_KEY, KEY_F23);
 
 	pogo->switch_input = input;
 
