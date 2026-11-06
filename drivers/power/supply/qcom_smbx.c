@@ -733,6 +733,25 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+/*
+ * On SMB5 chips the hardware picks the input current limit from the APSD
+ * result unless told otherwise, and keeps an SDP limit (500 mA) even for a
+ * Type-C source that offers more: the PMI632 of the Lenovo Tab P11 drew
+ * 500 mA from a 3 A power delivery charger. As the vendor driver does, use
+ * the programmed limit after APSD (high current mode) whenever it is above
+ * what an SDP may draw, and go back to the hardware limit otherwise and on
+ * unplug, so that a USB port never starts with a previous charger's limit.
+ */
+static void smb_set_icl_override(struct smb_chip *chip, bool override)
+{
+	if (chip->gen != SMB5)
+		return;
+
+	regmap_update_bits(chip->regmap, chip->base + USBIN_LOAD_CFG,
+			   ICL_OVERRIDE_AFTER_APSD_BIT,
+			   override ? ICL_OVERRIDE_AFTER_APSD_BIT : 0);
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
 	unsigned int charger_type, current_ua;
@@ -743,8 +762,10 @@ static void smb_status_change_work(struct work_struct *work)
 	chip = container_of(work, struct smb_chip, status_change_work.work);
 
 	smb_get_prop_usb_online(chip, &usb_online);
-	if (!usb_online)
+	if (!usb_online) {
+		smb_set_icl_override(chip, false);
 		return;
+	}
 
 	for (count = 0; count < 3; count++) {
 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
@@ -786,6 +807,7 @@ static void smb_status_change_work(struct work_struct *work)
 	current_ua = min(current_ua, chip->icl_max_ua);
 
 	smb_set_current_limit(chip, current_ua);
+	smb_set_icl_override(chip, current_ua > SDP_CURRENT_UA);
 	power_supply_changed(chip->chg_psy);
 }
 
