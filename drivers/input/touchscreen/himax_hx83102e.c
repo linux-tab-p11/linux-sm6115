@@ -1171,6 +1171,16 @@ static void himax_handle_event(struct himax_ts *ts, const u8 *buf)
 	u8 sum = 0, sel, discard[HX_EVENT_STACK_LEN - HX_EVENT_LEN];
 	int i;
 
+	/*
+	 * Right after the firmware starts, the controller may raise an
+	 * interrupt with an empty event stack. All zeros pass the checksum
+	 * and would read as ten contacts at the origin, left down until the
+	 * next real frame: drop it, as the vendor driver does. A frame
+	 * without contacts has their coordinates set to 0xffff instead.
+	 */
+	if (himax_all_equal(buf, HX_TOUCH_INFO_LEN, 0))
+		return;
+
 	for (i = 0; i < HX_EVENT_LEN; i++)
 		sum += buf[i];
 
