@@ -153,14 +153,17 @@ static const struct i2c_hid_quirks {
 		 I2C_HID_QUIRK_BOGUS_IRQ },
 	/*
 	 * The controller of the Lenovo Tab P11 keyboard cover does not always
-	 * answer the command that wakes it up again
+	 * answer the command that wakes it up again; after some suspends it
+	 * also stops raising interrupts, for the keyboard and the touchpad,
+	 * until it is reset
 	 */
 	{ USB_VENDOR_ID_ELAN, I2C_DEVICE_ID_LENOVO_TB_J606_TOUCHPAD,
 		 I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET |
 		 I2C_HID_QUIRK_BOGUS_IRQ |
 		 I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND },
 	{ USB_VENDOR_ID_LENOVO, I2C_DEVICE_ID_LENOVO_TB_J606_KEYBOARD,
-		 I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND },
+		 I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND |
+		 I2C_HID_QUIRK_RESET_ON_RESUME },
 	{ I2C_VENDOR_ID_GOODIX, I2C_DEVICE_ID_GOODIX_0D42,
 		 I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME },
 	{ I2C_VENDOR_ID_BLTP, I2C_PRODUCT_ID_BLTP7853,
