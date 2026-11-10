@@ -72,6 +72,9 @@ struct a6xx_gpu {
 	struct drm_gem_object *preempt_bo[MSM_GPU_MAX_RINGS];
 	void *preempt[MSM_GPU_MAX_RINGS];
 	uint64_t preempt_iova[MSM_GPU_MAX_RINGS];
+	/* a6xx: record for the secure save/restore (never used: no secure mode) */
+	struct drm_gem_object *preempt_secure_bo[MSM_GPU_MAX_RINGS];
+	uint64_t preempt_secure_iova[MSM_GPU_MAX_RINGS];
 	struct drm_gem_object *preempt_smmu_bo[MSM_GPU_MAX_RINGS];
 	void *preempt_smmu[MSM_GPU_MAX_RINGS];
 	uint64_t preempt_smmu_iova[MSM_GPU_MAX_RINGS];
@@ -84,6 +87,13 @@ struct a6xx_gpu {
 	unsigned int preempt_level;
 	bool uses_gmem;
 	bool skip_save_restore;
+
+	/*
+	 * a6xx: empty pagetable given to the CP when switching to a ring that
+	 * has no context yet (a zero TTBR0 would make the SMMU walk garbage)
+	 */
+	struct msm_mmu *preempt_empty_pt;
+	u64 preempt_empty_ttbr;
 
 	struct drm_gem_object *preempt_postamble_bo;
 	void *preempt_postamble_ptr;
