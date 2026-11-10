@@ -140,6 +140,11 @@ void a6xx_preempt_hw_init(struct msm_gpu *gpu)
 	for (i = 0; i < gpu->nr_rings; i++) {
 		struct a6xx_preempt_record *record_ptr = a6xx_gpu->preempt[i];
 
+		if (a6xx_gpu->preempt_empty_pt) {
+			gpu->rb[i]->memptrs->ttbr0 = a6xx_gpu->preempt_empty_ttbr;
+			gpu->rb[i]->memptrs->context_idr = 0;
+		}
+
 		record_ptr->wptr = 0;
 		record_ptr->rptr = 0;
 		record_ptr->rptr_addr = shadowptr(a6xx_gpu, gpu->rb[i]);
@@ -226,6 +231,11 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
 	u64 ttbr0 = ring->memptrs->ttbr0;
 	u32 context_idr = ring->memptrs->context_idr;
 
+	if (!ttbr0 && a6xx_gpu->preempt_empty_pt) {
+		ttbr0 = a6xx_gpu->preempt_empty_ttbr;
+		context_idr = 0;
+	}
+
 	smmu_info_ptr->ttbr0 = ttbr0;
 	smmu_info_ptr->context_idr = context_idr;
 	record_ptr->wptr = get_wptr(ring);
@@ -254,6 +264,16 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
 	a6xx_fenced_write(a6xx_gpu,
 		REG_A6XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR,
 		a6xx_gpu->preempt_iova[ring->id], BIT(1), true);
+
+	if (a6xx_gpu->preempt_secure_bo[ring->id]) {
+		/* Like the downstream a6xx driver */
+		a6xx_fenced_write(a6xx_gpu,
+			REG_A6XX_CP_CONTEXT_SWITCH_PRIV_SECURE_RESTORE_ADDR,
+			a6xx_gpu->preempt_secure_iova[ring->id], BIT(1), true);
+		a6xx_fenced_write(a6xx_gpu,
+			REG_A6XX_CP_CONTEXT_SWITCH_NON_PRIV_RESTORE_ADDR,
+			0, BIT(1), true);
+	}
 
 	a6xx_gpu->next_ring = ring;
 
@@ -304,6 +324,23 @@ static int preempt_init_ring(struct a6xx_gpu *a6xx_gpu,
 
 	struct a6xx_preempt_record *record_ptr = ptr;
 
+	if (!(adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu))) {
+		/*
+		 * The downstream a6xx driver always gives the CP a secure
+		 * record too (GMEM size + 0x110000 bytes of HW state)
+		 */
+		ptr = msm_gem_kernel_new(gpu->dev,
+			adreno_gpu->info->gmem + 0x110000,
+			MSM_BO_WC | MSM_BO_MAP_PRIV, gpu->vm, &bo, &iova);
+		if (IS_ERR(ptr))
+			return PTR_ERR(ptr);
+
+		msm_gem_object_set_name(bo, "preempt_secure_record ring%d",
+					ring->id);
+		a6xx_gpu->preempt_secure_bo[ring->id] = bo;
+		a6xx_gpu->preempt_secure_iova[ring->id] = iova;
+	}
+
 	ptr = msm_gem_kernel_new(gpu->dev,
 		PREEMPT_SMMU_INFO_SIZE,
 		MSM_BO_WC | MSM_BO_MAP_PRIV | MSM_BO_GPU_READONLY,
@@ -335,7 +372,13 @@ static int preempt_init_ring(struct a6xx_gpu *a6xx_gpu,
 	record_ptr->data = 0;
 	record_ptr->rptr = 0;
 	record_ptr->wptr = 0;
+	/*
+	 * Same RB_CNTL as a6xx_hw_init(): without expanded APRIV the CP must not
+	 * write the rptr itself (WHERE_AM_I updates the privileged shadow)
+	 */
 	record_ptr->cntl = MSM_GPU_RB_CNTL_DEFAULT;
+	if (!adreno_gpu->base.hw_apriv)
+		record_ptr->cntl |= AXXX_CP_RB_CNTL_NO_UPDATE;
 	record_ptr->rbase = ring->iova;
 	record_ptr->counter = 0;
 	record_ptr->bv_rptr_addr = rbmemptr(ring, bv_rptr);
@@ -349,8 +392,14 @@ void a6xx_preempt_fini(struct msm_gpu *gpu)
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	int i;
 
-	for (i = 0; i < gpu->nr_rings; i++)
+	for (i = 0; i < gpu->nr_rings; i++) {
 		msm_gem_kernel_put(a6xx_gpu->preempt_bo[i], gpu->vm);
+		msm_gem_kernel_put(a6xx_gpu->preempt_secure_bo[i], gpu->vm);
+	}
+
+	if (!IS_ERR_OR_NULL(a6xx_gpu->preempt_empty_pt))
+		a6xx_gpu->preempt_empty_pt->funcs->destroy(a6xx_gpu->preempt_empty_pt);
+	a6xx_gpu->preempt_empty_pt = NULL;
 }
 
 void a6xx_preempt_init(struct msm_gpu *gpu)
@@ -372,6 +421,25 @@ void a6xx_preempt_init(struct msm_gpu *gpu)
 	a6xx_gpu->preempt_level = 1;
 	a6xx_gpu->uses_gmem = 1;
 	a6xx_gpu->skip_save_restore = 1;
+
+	if (!(adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu))) {
+		phys_addr_t ttbr;
+
+		/*
+		 * The kernel buffers live in TTBR1, but the CP also loads the
+		 * TTBR0 of the incoming ring from the SMMU info. Give the rings
+		 * that have not switched to a context yet an empty pagetable,
+		 * like the downstream driver does with its default pagetable.
+		 */
+		a6xx_gpu->preempt_empty_pt =
+			msm_iommu_pagetable_create(to_msm_vm(gpu->vm)->mmu, true);
+		if (IS_ERR(a6xx_gpu->preempt_empty_pt) ||
+		    msm_iommu_pagetable_params(a6xx_gpu->preempt_empty_pt,
+					       &ttbr, NULL))
+			goto fail;
+		a6xx_gpu->preempt_empty_ttbr = ttbr;
+
+	}
 
 	a6xx_gpu->preempt_postamble_ptr  = msm_gem_kernel_new(gpu->dev,
 			PAGE_SIZE,

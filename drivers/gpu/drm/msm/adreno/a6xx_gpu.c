@@ -165,14 +165,16 @@ static void update_shadow_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	}
 }
 
-void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+static void __a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
+			 bool shadow_rptr)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	uint32_t wptr;
 	unsigned long flags;
 
-	update_shadow_rptr(gpu, ring);
+	if (shadow_rptr)
+		update_shadow_rptr(gpu, ring);
 
 	spin_lock_irqsave(&ring->preempt_lock, flags);
 
@@ -195,11 +197,23 @@ void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	spin_unlock_irqrestore(&ring->preempt_lock, flags);
 }
 
+void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+{
+	__a6xx_flush(gpu, ring, true);
+}
+
 void
 a6xx_flush_yield(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 {
 	/* If preemption is enabled */
 	if (gpu->nr_rings > 1) {
+		/*
+		 * The CP only looks at a preemption request at a yield point, so
+		 * the yield must be the last packet of the ring: update the rptr
+		 * shadow (CP_WHERE_AM_I on a6xx) before it, not after
+		 */
+		update_shadow_rptr(gpu, ring);
+
 		/* Yield the floor on command completion */
 		OUT_PKT7(ring, CP_CONTEXT_SWITCH_YIELD, 4);
 
@@ -216,7 +230,7 @@ a6xx_flush_yield(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 		OUT_RING(ring, 0x00);
 	}
 
-	a6xx_flush(gpu, ring);
+	__a6xx_flush(gpu, ring, gpu->nr_rings == 1);
 }
 
 static void get_stats_counter(struct msm_ringbuffer *ring, u32 counter,
@@ -369,6 +383,13 @@ static void a6xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	a6xx_set_pagetable(a6xx_gpu, ring, submit);
 
+	/*
+	 * If preemption is enabled, tell the CP where to save the state of this
+	 * ring when it is switched out
+	 */
+	if (gpu->nr_rings > 1)
+		a6xx_emit_set_pseudo_reg(ring, a6xx_gpu, submit->queue);
+
 	get_stats_counter(ring, REG_A6XX_RBBM_PERFCTR_CP(0),
 		rbmemptr_stats(ring, index, cpcycles_start));
 
@@ -436,9 +457,14 @@ static void a6xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	OUT_RING(ring, upper_32_bits(rbmemptr(ring, fence)));
 	OUT_RING(ring, submit->seqno);
 
+	a6xx_gpu->last_seqno[ring->id] = submit->seqno;
+
 	trace_msm_gpu_submit_flush(submit, adreno_gpu->funcs->get_timestamp(gpu));
 
-	a6xx_flush(gpu, ring);
+	a6xx_flush_yield(gpu, ring);
+
+	/* Check to see if we need to start preemption */
+	a6xx_preempt_trigger(gpu);
 }
 
 void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
@@ -446,7 +472,8 @@ void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
 {
 	u64 preempt_postamble;
 
-	OUT_PKT7(ring, CP_SET_PSEUDO_REG, 12);
+	OUT_PKT7(ring, CP_SET_PSEUDO_REG,
+		 a6xx_gpu->preempt_secure_bo[ring->id] ? 15 : 12);
 
 	OUT_RING(ring, SMMU_INFO);
 	/* don't save SMMU, we write the record from the kernel instead */
@@ -460,6 +487,15 @@ void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
 	OUT_RING(ring, upper_32_bits(
 		a6xx_gpu->preempt_iova[ring->id]));
 
+	if (a6xx_gpu->preempt_secure_bo[ring->id]) {
+		/* a6xx: privileged and secure buffer save */
+		OUT_RING(ring, SECURE_SAVE_ADDR);
+		OUT_RING(ring, lower_32_bits(
+			a6xx_gpu->preempt_secure_iova[ring->id]));
+		OUT_RING(ring, upper_32_bits(
+			a6xx_gpu->preempt_secure_iova[ring->id]));
+	}
+
 	/* user context buffer save, seems to be unnused by fw */
 	OUT_RING(ring, NON_PRIV_SAVE_ADDR);
 	OUT_RING(ring, 0);
@@ -469,6 +505,10 @@ void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
 	/* seems OK to set to 0 to disable it */
 	OUT_RING(ring, 0);
 	OUT_RING(ring, 0);
+
+	/* A6xx has no CP_SET_AMBLE (and no perfcounter SRAM to clear) */
+	if (!(adreno_is_a7xx(&a6xx_gpu->base) || adreno_is_a8xx(&a6xx_gpu->base)))
+		return;
 
 	/* Emit postamble to clear perfcounters */
 	preempt_postamble = a6xx_gpu->preempt_postamble_iova;
@@ -806,6 +846,56 @@ static void a6xx_set_ubwc_config(struct msm_gpu *gpu)
 		  qcom_ubwc_macrotile_mode(cfg));
 }
 
+/*
+ * a6xx register lists the CP restores after a preemption (and IFPC), with the
+ * offsets of the downstream driver: IFPC only, then IFPC + preemption
+ */
+static const u32 a6xx_ifpc_pwrup_regs[] = {
+	0x0841, 0x0843, 0x084f,		/* CP_CHICKEN_DBG, CP_DBG_ECO_CNTL, CP_PROTECT_CNTL */
+	0x0850, 0x0851, 0x0852, 0x0853, 0x0854, 0x0855, 0x0856, 0x0857,
+	0x0858, 0x0859, 0x085a, 0x085b, 0x085c, 0x085d, 0x085e, 0x085f,
+	0x0860, 0x0861, 0x0862, 0x0863, 0x0864, 0x0865, 0x0866, 0x0867,
+	0x0868, 0x0869, 0x086a, 0x086b, 0x086c, 0x086d, 0x086e, 0x086f,
+					/* CP_PROTECT_REG[0..31] */
+	0x098d,				/* CP_AHB_CNTL */
+};
+
+static const u32 a6xx_preempt_pwrup_regs[] = {
+	0x0c01, 0x8601, 0x8e05, 0x9e01, 0xbe05,	/* VSC/GRAS/RB/PC/HLSQ_ADDR_MODE_CNTL */
+	0xa601, 0x9601, 0x0e00, 0xae01, 0xb601,	/* VFD/VPC/UCHE/SP/TPL1_ADDR_MODE_CNTL */
+	0x0e05, 0x0e06, 0x0e09, 0x0e0a,		/* UCHE_WRITE_RANGE_MAX, UCHE_TRAP_BASE */
+	0x0e07, 0x0e08, 0x0e0b, 0x0e0c,		/* UCHE_WRITE_THRU_BASE, UCHE_GMEM_RANGE_MIN */
+	0x0e0d, 0x0e0e, 0x0e18, 0x0e17,		/* UCHE_GMEM_RANGE_MAX, FILTER_CNTL, CACHE_WAYS */
+	0x0e01, 0x8e08, 0xb604, 0xae02,		/* UCHE_MODE_CNTL, RB/TPL1/SP_NC_MODE_CNTL */
+	0x9e00, 0x8e50,				/* PC_DBG_ECO_CNTL, RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE */
+};
+
+static void a6xx_patch_pwrup_reglist(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
+	u32 *dest = (u32 *)&lock->regs[0];
+	int i;
+
+	lock->gpu_req = lock->cpu_req = lock->turn = 0;
+
+	for (i = 0; i < ARRAY_SIZE(a6xx_ifpc_pwrup_regs); i++) {
+		*dest++ = a6xx_ifpc_pwrup_regs[i];
+		*dest++ = gpu_read(gpu, a6xx_ifpc_pwrup_regs[i]);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(a6xx_preempt_pwrup_regs); i++) {
+		*dest++ = a6xx_preempt_pwrup_regs[i];
+		*dest++ = gpu_read(gpu, a6xx_preempt_pwrup_regs[i]);
+	}
+
+	/* Lengths in dwords; the CP restores from list_offset on preemption */
+	lock->list_length = 2 * (ARRAY_SIZE(a6xx_ifpc_pwrup_regs) +
+				 ARRAY_SIZE(a6xx_preempt_pwrup_regs));
+	lock->list_offset = 2 * ARRAY_SIZE(a6xx_ifpc_pwrup_regs);
+}
+
 static void a7xx_patch_pwrup_reglist(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -878,7 +968,7 @@ static void a7xx_patch_pwrup_reglist(struct msm_gpu *gpu)
 	a6xx_gpu->dynamic_sel_reglist_offset = dyn_pwrup_reglist_count;
 }
 
-static int a7xx_preempt_start(struct msm_gpu *gpu)
+static int a6xx_preempt_start(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
@@ -893,14 +983,68 @@ static int a7xx_preempt_start(struct msm_gpu *gpu)
 
 	a6xx_emit_set_pseudo_reg(ring, a6xx_gpu, NULL);
 
+	/* A6xx without expanded APRIV needs protection back on */
+	if (!adreno_gpu->base.hw_apriv) {
+		OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
+		OUT_RING(ring, 1);
+	}
+
 	a6xx_flush_yield(gpu, ring);
 
+	return a6xx_idle(gpu, ring) ? 0 : -EINVAL;
+}
+
+/*
+ * CP_ME_INIT with preemption, as the downstream a6xx driver sends it: also
+ * disable the save/restore of perfcounters across preemption (operation mode)
+ * and give the CP the list of registers to restore after a switch
+ */
+static int a6xx_cp_init_preempt(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	struct msm_ringbuffer *ring = gpu->rb[0];
+
+	OUT_PKT7(ring, CP_ME_INIT, 11);
+
+	/* contexts, error detection, header dump, reset state, workarounds,
+	 * operation mode, register list with spinlock */
+	OUT_RING(ring, 0x0000016f);
+
+	/* Enable multiple hardware contexts */
+	OUT_RING(ring, 0x00000003);
+
+	/* Enable error detection */
+	OUT_RING(ring, 0x20000000);
+
+	/* Don't enable header dump */
+	OUT_RING(ring, 0x00000000);
+	OUT_RING(ring, 0x00000000);
+
+	/* No workarounds enabled */
+	OUT_RING(ring, 0x00000000);
+
+	/* Operation mode: no perfcounter save/restore across preemption */
+	OUT_RING(ring, 0x00000002);
+
+	/* Power-up register list */
+	OUT_RING(ring, lower_32_bits(a6xx_gpu->pwrup_reglist_iova));
+	OUT_RING(ring, upper_32_bits(a6xx_gpu->pwrup_reglist_iova));
+	OUT_RING(ring, 0x00000000);
+
+	/* Pad */
+	OUT_RING(ring, 0x00000000);
+
+	a6xx_flush(gpu, ring);
 	return a6xx_idle(gpu, ring) ? 0 : -EINVAL;
 }
 
 static int a6xx_cp_init(struct msm_gpu *gpu)
 {
 	struct msm_ringbuffer *ring = gpu->rb[0];
+
+	if (gpu->nr_rings > 1)
+		return a6xx_cp_init_preempt(gpu);
 
 	OUT_PKT7(ring, CP_ME_INIT, 8);
 
@@ -1142,6 +1286,7 @@ int a6xx_zap_shader_init(struct msm_gpu *gpu)
 
 #define A6XX_INT_MASK (A6XX_RBBM_INT_0_MASK_CP_AHB_ERROR | \
 		       A6XX_RBBM_INT_0_MASK_RBBM_ATB_ASYNCFIFO_OVERFLOW | \
+		       A6XX_RBBM_INT_0_MASK_CP_SW | \
 		       A6XX_RBBM_INT_0_MASK_CP_HW_ERROR | \
 		       A6XX_RBBM_INT_0_MASK_CP_IB2 | \
 		       A6XX_RBBM_INT_0_MASK_CP_IB1 | \
@@ -1485,6 +1630,12 @@ static int hw_init(struct msm_gpu *gpu)
 		a6xx_gpu->pwrup_reglist_emitted = true;
 	}
 
+	if (!adreno_is_a7xx(adreno_gpu) && !adreno_is_a8xx(adreno_gpu) &&
+	    gpu->nr_rings > 1 && !a6xx_gpu->pwrup_reglist_emitted) {
+		a6xx_patch_pwrup_reglist(gpu);
+		a6xx_gpu->pwrup_reglist_emitted = true;
+	}
+
 	ret = adreno_is_a7xx(adreno_gpu) ? a7xx_cp_init(gpu) : a6xx_cp_init(gpu);
 	if (ret)
 		goto out;
@@ -1520,11 +1671,15 @@ static int hw_init(struct msm_gpu *gpu)
 	}
 
 out:
-	if (adreno_has_gmu_wrapper(adreno_gpu))
+	if (adreno_has_gmu_wrapper(adreno_gpu)) {
+		/* Last step - yield the ringbuffer */
+		if (!ret)
+			ret = a6xx_preempt_start(gpu);
 		return ret;
+	}
 
 	/* Last step - yield the ringbuffer */
-	a7xx_preempt_start(gpu);
+	a6xx_preempt_start(gpu);
 
 	/*
 	 * Tell the GMU that we are done touching the GPU and it can start power
