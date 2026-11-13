@@ -602,6 +602,32 @@ static int smb_apsd_get_charger_type(struct smb_chip *chip, int *val)
 }
 
 /* Return 1 when in overvoltage state, else 0 or -errno */
+static int smb_get_batt_prop(struct smb_chip *chip,
+			     enum power_supply_property psp, int *val);
+
+/*
+ * On SMB5 the overvoltage comparator trips with a full battery resting at
+ * the float voltage. As the vendor driver does, it is an overvoltage only
+ * from 40 mV above the float voltage, when a fuel gauge tells.
+ */
+#define SMB5_BAT_OV_MARGIN_UV	40000
+
+static bool smb5_ov_is_real(struct smb_chip *chip)
+{
+	const struct smb_match_data *match_data = chip->match_data;
+	unsigned int sel;
+	int vbat_uv, fv_uv;
+
+	if (smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW, &vbat_uv) ||
+	    regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &sel))
+		return true;
+
+	fv_uv = match_data->fv_min_uv +
+		(sel & FLOAT_VOLTAGE_SETTING_MASK) * match_data->fv_step_uv;
+
+	return vbat_uv >= fv_uv + SMB5_BAT_OV_MARGIN_UV;
+}
+
 static int smbx_ov_status(struct smb_chip *chip)
 {
 	u8 mask;
@@ -624,7 +650,10 @@ static int smbx_ov_status(struct smb_chip *chip)
 	if (rc)
 		return rc;
 
-	return !!(val & mask);
+	if (!(val & mask))
+		return 0;
+
+	return chip->gen != SMB5 || smb5_ov_is_real(chip);
 }
 
 static int smb_map_charge_status(struct smb_chip *chip, u32 stat, int *val)
@@ -1089,8 +1118,13 @@ static irqreturn_t smb_handle_batt_overvoltage(int irq, void *data)
 	}
 
 	if (rc) {
+		int vbat_uv = -1;
+
+		smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+				  &vbat_uv);
 		/* The hardware stops charging automatically */
-		dev_err(chip->dev, "battery overvoltage detected\n");
+		dev_err(chip->dev, "battery overvoltage detected (%d uV)\n",
+			vbat_uv);
 	}
 
 	power_supply_changed(chip->chg_psy);
@@ -1186,22 +1220,29 @@ static int smb_match_battery(struct power_supply *psy, void *data)
 	return 0;
 }
 
+/* A property of the battery this charger supplies, from its fuel gauge */
+static int smb_get_batt_prop(struct smb_chip *chip,
+			     enum power_supply_property psp, int *val)
+{
+	struct power_supply *batt = chip->chg_psy;
+	union power_supply_propval pval;
+	int rc;
+
+	if (!batt || power_supply_for_each_psy(&batt, smb_match_battery) <= 0)
+		return -ENODEV;
+
+	rc = power_supply_get_property(batt, psp, &pval);
+	put_device(&batt->dev);
+	if (!rc)
+		*val = pval.intval;
+
+	return rc;
+}
+
 /* Battery temperature, in tenths of a degree Celsius */
 static int smb_get_batt_temp(struct smb_chip *chip, int *temp)
 {
-	struct power_supply *batt = chip->chg_psy;
-	union power_supply_propval val;
-	int rc;
-
-	if (power_supply_for_each_psy(&batt, smb_match_battery) <= 0)
-		return -ENODEV;
-
-	rc = power_supply_get_property(batt, POWER_SUPPLY_PROP_TEMP, &val);
-	put_device(&batt->dev);
-	if (!rc)
-		*temp = val.intval;
-
-	return rc;
+	return smb_get_batt_prop(chip, POWER_SUPPLY_PROP_TEMP, temp);
 }
 
 /*
