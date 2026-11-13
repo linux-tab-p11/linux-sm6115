@@ -435,6 +435,34 @@
 	};
 };
 
+/*
+ * The RTC of the PM6125 cannot be set: it counts from the last time the
+ * PMIC lost power. Keep the offset to the real time in the last bytes of an
+ * SDAM of the PMI632 that neither the firmware nor the vendor kernel use, so
+ * that the time set by any of the installed systems is there at the next
+ * boot, without a network.
+ */
+&pm6125_rtc {
+	nvmem-cells = <&rtc_offset>;
+	nvmem-cell-names = "offset";
+};
+
+&spmi_bus {
+	pmic@2 {
+		nvram@b500 {
+			compatible = "qcom,spmi-sdam";
+			reg = <0xb500>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0xb500 0x100>;
+
+			rtc_offset: rtc-offset@bc {
+				reg = <0xbc 0x4>;
+			};
+		};
+	};
+};
+
 &pmi632_charger {
 	monitored-battery = <&battery>;
 	/* For the input current advertised on the USB-C port */
