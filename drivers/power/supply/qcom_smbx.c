@@ -612,23 +612,27 @@ static int smb_get_batt_prop(struct smb_chip *chip,
  */
 #define SMB5_BAT_OV_MARGIN_UV	40000
 
-static bool smb5_ov_is_real(struct smb_chip *chip)
+static bool smb5_ov_is_real(struct smb_chip *chip, int *vbat_uv)
 {
 	const struct smb_match_data *match_data = chip->match_data;
 	unsigned int sel;
-	int vbat_uv, fv_uv;
+	int fv_uv;
 
-	if (smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW, &vbat_uv) ||
-	    regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &sel))
+	if (smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW, vbat_uv)) {
+		*vbat_uv = -1;
+		return true;
+	}
+	if (regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &sel))
 		return true;
 
 	fv_uv = match_data->fv_min_uv +
 		(sel & FLOAT_VOLTAGE_SETTING_MASK) * match_data->fv_step_uv;
 
-	return vbat_uv >= fv_uv + SMB5_BAT_OV_MARGIN_UV;
+	return *vbat_uv >= fv_uv + SMB5_BAT_OV_MARGIN_UV;
 }
 
-static int smbx_ov_status(struct smb_chip *chip)
+/* @vbat_uv: the battery voltage the status was checked against, -1 if none */
+static int smbx_ov_status(struct smb_chip *chip, int *vbat_uv)
 {
 	u8 mask;
 	int rc;
@@ -650,10 +654,11 @@ static int smbx_ov_status(struct smb_chip *chip)
 	if (rc)
 		return rc;
 
+	*vbat_uv = -1;
 	if (!(val & mask))
 		return 0;
 
-	return chip->gen != SMB5 || smb5_ov_is_real(chip);
+	return chip->gen != SMB5 || smb5_ov_is_real(chip, vbat_uv);
 }
 
 static int smb_map_charge_status(struct smb_chip *chip, u32 stat, int *val)
@@ -705,7 +710,7 @@ static int smb_get_prop_status(struct smb_chip *chip, int *val)
 {
 	u32 stat;
 	int usb_online = 0;
-	int rc;
+	int rc, vbat_uv;
 
 	rc = smb_get_prop_usb_online(chip, &usb_online);
 	if (!usb_online) {
@@ -721,7 +726,7 @@ static int smb_get_prop_status(struct smb_chip *chip, int *val)
 		return rc;
 	}
 
-	rc = smbx_ov_status(chip);
+	rc = smbx_ov_status(chip, &vbat_uv);
 	if (rc < 0)
 		return rc;
 
@@ -906,10 +911,10 @@ static int smb_get_prop_current_now(struct smb_chip *chip, int *val)
 
 static int smb5_get_prop_health(struct smb_chip *chip, int *val)
 {
-	int rc;
+	int rc, vbat_uv;
 	unsigned int stat;
 
-	rc = smbx_ov_status(chip);
+	rc = smbx_ov_status(chip, &vbat_uv);
 	if (rc < 0) {
 		dev_err(chip->dev,
 			"Couldn't determine overvoltage status: %d\n", rc);
@@ -1109,24 +1114,21 @@ static int smb_property_is_writable(struct power_supply *psy,
 static irqreturn_t smb_handle_batt_overvoltage(int irq, void *data)
 {
 	struct smb_chip *chip = data;
-	int rc;
+	int rc, vbat_uv;
 
-	rc = smbx_ov_status(chip);
+	rc = smbx_ov_status(chip, &vbat_uv);
 	if (rc < 0) {
 		dev_err(chip->dev, "could not read overvoltage status: %d\n", rc);
 		return IRQ_HANDLED;
 	}
 
 	if (rc) {
-		int vbat_uv;
-
 		/*
 		 * The hardware stops charging automatically. On SMB5 the
 		 * status alone tells little: before the fuel gauge is there,
 		 * as when probing with a full battery, keep quiet.
 		 */
-		if (!smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW,
-				       &vbat_uv))
+		if (vbat_uv >= 0)
 			dev_err(chip->dev,
 				"battery overvoltage detected (%d uV)\n",
 				vbat_uv);
