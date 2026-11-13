@@ -57,7 +57,7 @@ struct lenovo_pogo {
 	bool removing;
 };
 
-#define POGO_TP_TRIES		5
+#define POGO_TP_TRIES		30
 #define POGO_TP_RETRY_DELAY	msecs_to_jiffies(1000)
 
 /* Touchpad handling */
@@ -82,25 +82,49 @@ static struct device *lenovo_pogo_find_touchpad(void)
  * device rather than the HID one, so that i2c-hid powers it on, resets
  * it and reads its descriptor again when the cover is attached.
  */
+/* Whether the HID device of the touchpad is there and has its driver */
+static bool lenovo_pogo_touchpad_works(void)
+{
+	struct device *dev = lenovo_pogo_find_touchpad();
+	bool ret;
+
+	if (!dev)
+		return false;
+
+	ret = device_is_bound(dev);
+	put_device(dev);
+	return ret;
+}
+
 /*
- * Bind the touchpad, with tp_lock held. Right after the cover is attached
- * the touchpad may answer garbage and fail to probe: keep the device and
- * try again, or it would stay without a driver, and so through the next
- * detach and attach, until a reboot.
+ * Bind the touchpad, with tp_lock held.
+ *
+ * The bridge MCU of the touchpad answers the requests for its HID and report
+ * descriptors with the bytes of an input report over part of them, as long
+ * as the touchpad is touched: with a hand on it, as when the cover is being
+ * attached, i2c-hid fails to probe ("unexpected HID descriptor bcdVersion")
+ * or the report descriptor does not parse and the HID device gets no
+ * driver. Keep the device and try again, or the touchpad would stay dead,
+ * and so through the next detach and attach, until a reboot.
  */
 static void lenovo_pogo_bind_touchpad(struct lenovo_pogo *pogo)
 {
+	bool works;
+
 	if (!pogo->touchpad)
 		return;
 
-	if (device_attach(pogo->touchpad) == 1 || !pogo->tp_tries) {
-		if (!device_is_bound(pogo->touchpad))
+	works = device_attach(pogo->touchpad) == 1 &&
+		lenovo_pogo_touchpad_works();
+	if (works || !pogo->tp_tries) {
+		if (!works)
 			hid_warn(pogo->hdev, "failed to bind the touchpad\n");
 		put_device(pogo->touchpad);
 		pogo->touchpad = NULL;
 		return;
 	}
 
+	device_release_driver(pogo->touchpad);
 	pogo->tp_tries--;
 	if (!READ_ONCE(pogo->removing))
 		schedule_delayed_work(&pogo->tp_work, POGO_TP_RETRY_DELAY);
