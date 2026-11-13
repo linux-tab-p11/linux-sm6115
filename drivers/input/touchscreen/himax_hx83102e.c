@@ -125,6 +125,8 @@
 #define HX_RETRY			5
 /* Least time between two recoveries of the whole controller */
 #define HX_RECOVER_INTERVAL		(3 * HZ)
+#define HX_START_TRIES			3
+#define HX_START_RECOVERIES		3
 
 struct himax_ts {
 	struct spi_device *spi;
@@ -141,8 +143,10 @@ struct himax_ts {
 	struct workqueue_struct *wq;
 	struct work_struct pm_work;
 	struct work_struct recovery_work;
-	struct work_struct panel_recover_work;
+	struct delayed_work panel_recover_work;
 	unsigned long recover_time;
+	unsigned int start_recoveries;
+	bool recovering;
 	struct work_struct usb_work;
 	struct delayed_work pen_leave_work;
 
@@ -1236,8 +1240,33 @@ static void himax_pm_work(struct work_struct *work)
 		return;
 
 	if (panel_on) {
-		if (himax_start(ts))
+		int i, ret = -EIO;
+
+		for (i = 0; i < HX_START_TRIES; i++) {
+			ret = himax_start(ts);
+			if (!ret || !READ_ONCE(ts->panel_on))
+				break;
+			msleep(50);
+		}
+		if (ret) {
+			/*
+			 * The firmware does not start when the display part
+			 * of the controller is hung: have the panel
+			 * initialized again, which comes back here.
+			 */
+			if (READ_ONCE(ts->panel_on) &&
+			    ts->panel_follower.panel &&
+			    ts->start_recoveries < HX_START_RECOVERIES) {
+				ts->start_recoveries++;
+				schedule_delayed_work(&ts->panel_recover_work,
+						      HX_RECOVER_INTERVAL);
+			} else {
+				dev_err(&ts->spi->dev,
+					"giving up on the firmware\n");
+			}
 			return;
+		}
+		ts->start_recoveries = 0;
 		/* As the vendor driver does after a resume */
 		mutex_lock(&ts->lock);
 		himax_reload_to_active(ts);
@@ -1274,11 +1303,14 @@ static void himax_reload(struct himax_ts *ts)
 static void himax_panel_recover_work(struct work_struct *work)
 {
 	struct himax_ts *ts = container_of(work, struct himax_ts,
-					   panel_recover_work);
+					   panel_recover_work.work);
 	int ret;
 
+	ts->recover_time = jiffies;
 	dev_warn(&ts->spi->dev, "controller hung, initializing the panel again\n");
+	WRITE_ONCE(ts->recovering, true);
 	ret = drm_panel_recover(ts->panel_follower.panel);
+	WRITE_ONCE(ts->recovering, false);
 	if (ret == -EOPNOTSUPP)
 		himax_reload(ts);
 }
@@ -1287,6 +1319,7 @@ static void himax_recovery_work(struct work_struct *work)
 {
 	struct himax_ts *ts = container_of(work, struct himax_ts,
 					   recovery_work);
+	unsigned long delay = 0;
 
 	if (!ts->active)
 		return;
@@ -1296,12 +1329,16 @@ static void himax_recovery_work(struct work_struct *work)
 		return;
 	}
 
-	/* The controller keeps reporting exceptions until it is reset */
+	/*
+	 * The controller keeps reporting exceptions until it is reset: one
+	 * recovery at a time, and not right after the previous one. An
+	 * exception that follows a recovery still needs its own, or the
+	 * screen stays black.
+	 */
 	if (ts->recover_time &&
 	    time_before(jiffies, ts->recover_time + HX_RECOVER_INTERVAL))
-		return;
-	ts->recover_time = jiffies;
-	schedule_work(&ts->panel_recover_work);
+		delay = ts->recover_time + HX_RECOVER_INTERVAL - jiffies;
+	schedule_delayed_work(&ts->panel_recover_work, delay);
 }
 
 static int himax_panel_enabled(struct drm_panel_follower *follower)
@@ -1323,6 +1360,9 @@ static int himax_panel_disabling(struct drm_panel_follower *follower)
 	WRITE_ONCE(ts->panel_on, false);
 	queue_work(ts->wq, &ts->pm_work);
 	flush_work(&ts->pm_work);
+	/* A new chance to recover each time the screen is turned on */
+	if (!READ_ONCE(ts->recovering))
+		ts->start_recoveries = 0;
 	return 0;
 }
 
@@ -1483,13 +1523,15 @@ static int himax_parse_dt(struct himax_ts *ts)
 static void himax_shutdown_events(struct himax_ts *ts)
 {
 	power_supply_unreg_notifier(&ts->psy_nb);
-	cancel_work_sync(&ts->panel_recover_work);
+	cancel_delayed_work_sync(&ts->panel_recover_work);
 	if (ts->panel_follower.panel) {
 		drm_panel_remove_follower(&ts->panel_follower);
 		ts->panel_follower.panel = NULL;
 	}
 	cancel_delayed_work_sync(&ts->pen_leave_work);
 	flush_workqueue(ts->wq);
+	/* The works flushed above may have asked for a recovery */
+	cancel_delayed_work_sync(&ts->panel_recover_work);
 }
 
 static void himax_cleanup(void *data)
@@ -1520,7 +1562,7 @@ static int himax_probe(struct spi_device *spi)
 	mutex_init(&ts->lock);
 	INIT_WORK(&ts->pm_work, himax_pm_work);
 	INIT_WORK(&ts->recovery_work, himax_recovery_work);
-	INIT_WORK(&ts->panel_recover_work, himax_panel_recover_work);
+	INIT_DELAYED_WORK(&ts->panel_recover_work, himax_panel_recover_work);
 	INIT_WORK(&ts->usb_work, himax_usb_work);
 	INIT_DELAYED_WORK(&ts->pen_leave_work, himax_pen_leave_work);
 	ts->panel_follower.funcs = &himax_panel_follower_funcs;
