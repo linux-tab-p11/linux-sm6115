@@ -25,6 +25,7 @@
 #include <linux/input.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/workqueue.h>
 
 #include "hid-ids.h"
@@ -49,9 +50,15 @@ struct lenovo_pogo {
 	bool status_valid;
 	bool kbd_present;
 	bool tp_suspended;
+	struct mutex tp_lock;		/* protects the fields below */
 	struct device *touchpad;	/* I2C device, while unbound */
+	struct delayed_work tp_work;
+	unsigned int tp_tries;
 	bool removing;
 };
+
+#define POGO_TP_TRIES		5
+#define POGO_TP_RETRY_DELAY	msecs_to_jiffies(1000)
 
 /* Touchpad handling */
 
@@ -75,31 +82,61 @@ static struct device *lenovo_pogo_find_touchpad(void)
  * device rather than the HID one, so that i2c-hid powers it on, resets
  * it and reads its descriptor again when the cover is attached.
  */
+/*
+ * Bind the touchpad, with tp_lock held. Right after the cover is attached
+ * the touchpad may answer garbage and fail to probe: keep the device and
+ * try again, or it would stay without a driver, and so through the next
+ * detach and attach, until a reboot.
+ */
+static void lenovo_pogo_bind_touchpad(struct lenovo_pogo *pogo)
+{
+	if (!pogo->touchpad)
+		return;
+
+	if (device_attach(pogo->touchpad) == 1 || !pogo->tp_tries) {
+		if (!device_is_bound(pogo->touchpad))
+			hid_warn(pogo->hdev, "failed to bind the touchpad\n");
+		put_device(pogo->touchpad);
+		pogo->touchpad = NULL;
+		return;
+	}
+
+	pogo->tp_tries--;
+	if (!READ_ONCE(pogo->removing))
+		schedule_delayed_work(&pogo->tp_work, POGO_TP_RETRY_DELAY);
+}
+
+static void lenovo_pogo_tp_work(struct work_struct *work)
+{
+	struct lenovo_pogo *pogo = container_of(to_delayed_work(work),
+						struct lenovo_pogo, tp_work);
+
+	mutex_lock(&pogo->tp_lock);
+	lenovo_pogo_bind_touchpad(pogo);
+	mutex_unlock(&pogo->tp_lock);
+}
+
 static void lenovo_pogo_set_touchpad(struct lenovo_pogo *pogo, bool present)
 {
 	struct device *dev;
-	int ret;
 
+	if (!present)
+		cancel_delayed_work_sync(&pogo->tp_work);
+
+	mutex_lock(&pogo->tp_lock);
 	if (present) {
-		if (!pogo->touchpad)
-			return;
-
-		ret = device_attach(pogo->touchpad);
-		if (ret < 0)
-			hid_warn(pogo->hdev, "failed to bind the touchpad: %d\n",
-				 ret);
-
-		put_device(pogo->touchpad);
-		pogo->touchpad = NULL;
-	} else {
+		pogo->tp_tries = POGO_TP_TRIES;
+		lenovo_pogo_bind_touchpad(pogo);
+	} else if (!pogo->touchpad) {
+		/* Still ours when it never got bound since the last detach */
 		dev = lenovo_pogo_find_touchpad();
-		if (!dev)
-			return;
-
-		pogo->touchpad = get_device(dev->parent);
-		put_device(dev);
-		device_release_driver(pogo->touchpad);
+		if (dev) {
+			pogo->touchpad = get_device(dev->parent);
+			put_device(dev);
+			device_release_driver(pogo->touchpad);
+		}
 	}
+	mutex_unlock(&pogo->tp_lock);
 }
 
 /* Keyboard handling */
@@ -319,6 +356,8 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	 */
 	pogo->kbd_present = true;
 	INIT_DELAYED_WORK(&pogo->status_work, lenovo_pogo_status_work);
+	INIT_DELAYED_WORK(&pogo->tp_work, lenovo_pogo_tp_work);
+	mutex_init(&pogo->tp_lock);
 	hid_set_drvdata(hdev, pogo);
 
 	ret = lenovo_pogo_switch_init(pogo);
@@ -371,9 +410,13 @@ static void lenovo_pogo_remove(struct hid_device *hdev)
 
 	WRITE_ONCE(pogo->removing, true);
 	cancel_delayed_work_sync(&pogo->status_work);
+	cancel_delayed_work_sync(&pogo->tp_work);
 
-	/* Give the touchpad back to its driver */
-	lenovo_pogo_set_touchpad(pogo, true);
+	/* Give the touchpad back to its driver, in one last try */
+	mutex_lock(&pogo->tp_lock);
+	pogo->tp_tries = 0;
+	lenovo_pogo_bind_touchpad(pogo);
+	mutex_unlock(&pogo->tp_lock);
 
 	hid_hw_close(hdev);
 	hid_hw_stop(hdev);
