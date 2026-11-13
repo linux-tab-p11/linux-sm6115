@@ -1118,13 +1118,20 @@ static irqreturn_t smb_handle_batt_overvoltage(int irq, void *data)
 	}
 
 	if (rc) {
-		int vbat_uv = -1;
+		int vbat_uv;
 
-		smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW,
-				  &vbat_uv);
-		/* The hardware stops charging automatically */
-		dev_err(chip->dev, "battery overvoltage detected (%d uV)\n",
-			vbat_uv);
+		/*
+		 * The hardware stops charging automatically. On SMB5 the
+		 * status alone tells little: before the fuel gauge is there,
+		 * as when probing with a full battery, keep quiet.
+		 */
+		if (!smb_get_batt_prop(chip, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+				       &vbat_uv))
+			dev_err(chip->dev,
+				"battery overvoltage detected (%d uV)\n",
+				vbat_uv);
+		else if (chip->gen != SMB5)
+			dev_err(chip->dev, "battery overvoltage detected\n");
 	}
 
 	power_supply_changed(chip->chg_psy);
