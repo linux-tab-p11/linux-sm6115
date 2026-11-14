@@ -2089,6 +2089,17 @@ out:
 	if (ret) {
 		qca_power_off(hu);
 
+		/*
+		 * hci_unregister_dev() disables the command and receive works
+		 * before it waits for this setup: nothing can be sent to the
+		 * controller or heard from it any more, and every retry would
+		 * only time out.
+		 */
+		if (hci_dev_test_flag(hdev, HCI_UNREGISTER)) {
+			bt_dev_warn(hdev, "Setup interrupted, device is going away");
+			return ret;
+		}
+
 		if (retries < MAX_INIT_RETRIES) {
 			bt_dev_warn(hdev, "Retry BT power ON:%d", retries);
 			/*
