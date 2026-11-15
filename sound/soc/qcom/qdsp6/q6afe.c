@@ -50,6 +50,12 @@
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST	0x000100f4
 #define AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f5
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST	0x000100f6
+/*
+ * The DSP refuses the clock and vote requests for a short while after the AFE
+ * service comes up, which is when the first clients send them.
+ */
+#define AFE_SVC_CMD_TRIES		10
+#define AFE_SVC_CMD_RETRY_MS		50
 
 /* I2S config specific */
 #define AFE_API_VERSION_I2S_CONFIG	0x1
@@ -1039,6 +1045,17 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 				wake_up(&afe->wait);
 			}
 			break;
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+			/*
+			 * A refused vote: there will be no
+			 * AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, do
+			 * not leave the caller waiting for it.
+			 */
+			afe->result.status = res->status;
+			afe->result.opcode =
+				AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
+			wake_up(&afe->wait);
+			break;
 		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
 			/* Nobody waits for it: an error is reported above */
 			break;
@@ -1083,6 +1100,7 @@ static int afe_apr_send_pkt(struct q6afe *afe, struct apr_pkt *pkt,
 {
 	wait_queue_head_t *wait;
 	struct aprv2_ibasic_rsp_result_t *result;
+	int tries = port ? 1 : AFE_SVC_CMD_TRIES;
 	int ret;
 
 	mutex_lock(&afe->lock);
@@ -1094,6 +1112,7 @@ static int afe_apr_send_pkt(struct q6afe *afe, struct apr_pkt *pkt,
 		wait = &afe->wait;
 	}
 
+again:
 	result->opcode = 0;
 	result->status = 0;
 
@@ -1108,6 +1127,9 @@ static int afe_apr_send_pkt(struct q6afe *afe, struct apr_pkt *pkt,
 				 msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		ret = -ETIMEDOUT;
+	} else if (result->status > 0 && --tries) {
+		msleep(AFE_SVC_CMD_RETRY_MS);
+		goto again;
 	} else if (result->status > 0) {
 		dev_err(afe->dev, "DSP returned error[%x]\n",
 			result->status);
