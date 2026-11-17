@@ -110,8 +110,9 @@ struct drm_panel_funcs {
 	/**
 	 * @recover:
 	 *
-	 * Reset and initialize again an enabled panel whose controller hung,
-	 * without stopping the video stream: the supplies stay on.
+	 * Power cycle an enabled panel whose controller hung, usually by having
+	 * the display pipeline disable and enable it again, which also tells
+	 * the followers. Called without the locks of the panel held.
 	 *
 	 * This function is optional.
 	 */
