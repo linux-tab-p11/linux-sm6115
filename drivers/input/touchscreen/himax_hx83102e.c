@@ -1295,10 +1295,10 @@ static void himax_reload(struct himax_ts *ts)
 /*
  * The exception codes report a hang of the controller, whose display part
  * stops too: the screen stays black with the backlight on, and reloading
- * the touch firmware alone does not bring it back. Have the panel driver
- * reset and initialize the whole controller; the panel follower callbacks
- * then restart the touch part. Not on the touch workqueue: the follower
- * callbacks flush it.
+ * the touch firmware alone does not bring it back. Have the panel power
+ * cycled through the display pipeline; the panel follower callbacks then
+ * stop and restart the touch part. Not on the touch workqueue: the
+ * follower callbacks flush it.
  */
 static void himax_panel_recover_work(struct work_struct *work)
 {
