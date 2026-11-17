@@ -14,9 +14,13 @@
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
+#include <drm/drm_atomic.h>
+#include <drm/drm_atomic_helper.h>
+#include <drm/drm_bridge.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_of.h>
 #include <drm/drm_panel.h>
 
@@ -1273,27 +1277,65 @@ poweroff1v8:
 	return dsi_ctx.accum_err;
 }
 
+static int hx83102_reset_crtc(struct drm_bridge *bridge,
+			      struct drm_modeset_acquire_ctx *actx)
+{
+	struct drm_connector *connector;
+	struct drm_crtc *crtc;
+	int ret;
+
+	connector = drm_atomic_get_connector_for_encoder(bridge->encoder, actx);
+	if (IS_ERR(connector))
+		return PTR_ERR(connector);
+
+	crtc = connector->state->crtc;
+	if (!crtc)
+		return -EAGAIN;
+
+	ret = drm_modeset_lock(&crtc->mutex, actx);
+	if (ret)
+		return ret;
+	/* Turned off meanwhile: it comes back initialized from the start */
+	if (!crtc->state->active)
+		return -EAGAIN;
+
+	return drm_atomic_helper_reset_crtc(crtc, actx);
+}
+
 /*
- * The touch part of the controller saw it hang: reset it and send the
- * initialization again, leaving the supplies on and the video stream going.
+ * The touch part of the controller saw it hang, and the display part stops
+ * with it. Resetting the controller and sending the initialization while
+ * the video stream goes on is not enough: it hangs again within seconds,
+ * until the screen is turned off and on. Do the same: disable and enable the
+ * whole pipeline, so that the controller is reset and initialized with the
+ * DSI link back in LP-11, before the video starts.
  */
 static int hx83102_recover(struct drm_panel *panel)
 {
-	struct hx83102 *ctx = panel_to_hx83102(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	struct drm_modeset_acquire_ctx actx;
+	struct drm_bridge *bridge;
+	int ret;
 
-	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
-	usleep_range(1000, 2000);
-	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
-	usleep_range(6000, 10000);
+	bridge = of_drm_find_and_get_bridge(panel->dev->of_node);
+	if (!bridge)
+		return -EOPNOTSUPP;
+	if (!bridge->encoder) {
+		ret = -EOPNOTSUPP;
+		goto put;
+	}
 
-	dsi_ctx.accum_err = ctx->desc->init(ctx);
-
-	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-
-	return dsi_ctx.accum_err;
+	drm_modeset_acquire_init(&actx, 0);
+retry:
+	ret = hx83102_reset_crtc(bridge, &actx);
+	if (ret == -EDEADLK) {
+		drm_modeset_backoff(&actx);
+		goto retry;
+	}
+	drm_modeset_drop_locks(&actx);
+	drm_modeset_acquire_fini(&actx);
+put:
+	drm_bridge_put(bridge);
+	return ret;
 }
 
 static int hx83102_get_modes(struct drm_panel *panel,
