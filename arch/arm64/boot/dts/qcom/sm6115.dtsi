@@ -280,6 +280,8 @@
 		scm: scm {
 			compatible = "qcom,scm-sm6115", "qcom,scm";
 			#reset-cells = <1>;
+			/* TCSR_BOOT_MISC_DETECT */
+			qcom,dload-mode = <&tcsr_regs 0x13000>;
 			interconnects = <&system_noc MASTER_CRYPTO_CORE0 RPM_ALWAYS_TAG
 					 &bimc SLAVE_EBI_CH0 RPM_ALWAYS_TAG>;
 		};
