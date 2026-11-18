@@ -3170,6 +3170,20 @@ static void ath10k_bss_assoc(struct ieee80211_hw *hw,
 
 	arvif->is_up = true;
 
+	/* Wake up for every DTIM beacon in powersave, as ath11k and ath12k
+	 * do: with the default of the WCN3990 firmware the station misses
+	 * the broadcast and multicast frames the AP buffers for the DTIM,
+	 * ARP requests among them, and nobody can reach it while it sleeps.
+	 */
+	if (ar->wmi.vdev_param->dtim_policy != WMI_VDEV_PARAM_UNSUPPORTED) {
+		ret = ath10k_wmi_vdev_set_param(ar, arvif->vdev_id,
+						ar->wmi.vdev_param->dtim_policy,
+						WMI_DTIM_POLICY_STICK);
+		if (ret)
+			ath10k_warn(ar, "failed to set vdev %d dtim policy: %d\n",
+				    arvif->vdev_id, ret);
+	}
+
 	ath10k_mac_set_sar_power(ar);
 
 	/* Workaround: Some firmware revisions (tested with qca6174
