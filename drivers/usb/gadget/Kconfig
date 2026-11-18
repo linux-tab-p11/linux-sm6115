@@ -237,6 +237,19 @@ config USB_CONFIGFS
 	  appropriate symbolic links.
 	  For more information see Documentation/usb/gadget_configfs.rst.
 
+config USB_CONFIGFS_ANDROID_CLASS
+	bool "Empty android_usb class for Android's USB service"
+	depends on USB_CONFIGFS
+	help
+	  Android's system server only manages the USB peripheral mode
+	  (function selection, MTP, USB tethering, the USB notification)
+	  when /sys/class/android_usb exists, a class that the Android
+	  kernels create for their own gadget driver. Recent Android
+	  versions read the connection state from the UDC instead
+	  (/sys/class/udc/<udc>/state), so the class can stay empty.
+
+	  Say Y only for a kernel that boots Android.
+
 config USB_CONFIGFS_SERIAL
 	bool "Generic serial bulk in/out"
 	depends on USB_CONFIGFS
