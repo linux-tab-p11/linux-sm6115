@@ -238,7 +238,7 @@ config USB_CONFIGFS
 	  For more information see Documentation/usb/gadget_configfs.rst.
 
 config USB_CONFIGFS_ANDROID_CLASS
-	bool "Empty android_usb class for Android's USB service"
+	bool "Compatibility with Android's USB service"
 	depends on USB_CONFIGFS
 	help
 	  Android's system server only manages the USB peripheral mode
@@ -247,6 +247,9 @@ config USB_CONFIGFS_ANDROID_CLASS
 	  kernels create for their own gadget driver. Recent Android
 	  versions read the connection state from the UDC instead
 	  (/sys/class/udc/<udc>/state), so the class can stay empty.
+
+	  The gadget can also be unbound by writing "none" to its UDC
+	  attribute, as Android's userspace does.
 
 	  Say Y only for a kernel that boots Android.
 
