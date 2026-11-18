@@ -286,7 +286,13 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
 
 	mutex_lock(&gi->lock);
 
-	if (!strlen(name)) {
+	/*
+	 * Android's userspace (init.usb.configfs.rc, the gadget HALs) unbinds
+	 * the gadget by writing "none", which the Android kernels accept: no
+	 * UDC has that name.
+	 */
+	if (!strlen(name) || (IS_ENABLED(CONFIG_USB_CONFIGFS_ANDROID_CLASS) &&
+			      !strcmp(name, "none"))) {
 		ret = unregister_gadget(gi);
 		if (ret)
 			goto err;
