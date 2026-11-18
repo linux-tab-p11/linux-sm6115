@@ -5228,9 +5228,17 @@ struct wmi_vdev_param_map {
 	u32 dec_tsf;
 	u32 disable_4addr_src_lrn;
 	u32 rtt_responder_role;
+	u32 dtim_policy;
 };
 
 #define WMI_VDEV_PARAM_UNSUPPORTED 0
+
+/* Values of the dtim_policy vdev parameter */
+enum wmi_dtim_policy {
+	WMI_DTIM_POLICY_IGNORE = 1,
+	WMI_DTIM_POLICY_NORMAL = 2,
+	WMI_DTIM_POLICY_STICK  = 3,
+};
 
 /* the definition of different VDEV parameters */
 enum wmi_vdev_param {
