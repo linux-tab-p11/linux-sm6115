@@ -2090,6 +2090,12 @@ void unregister_gadget_item(struct config_item *item)
 }
 EXPORT_SYMBOL_GPL(unregister_gadget_item);
 
+#ifdef CONFIG_USB_CONFIGFS_ANDROID_CLASS
+static const struct class android_usb_class = {
+	.name = "android_usb",
+};
+#endif
+
 static int __init gadget_cfs_init(void)
 {
 	int ret;
@@ -2097,12 +2103,23 @@ static int __init gadget_cfs_init(void)
 	config_group_init(&gadget_subsys.su_group);
 
 	ret = configfs_register_subsystem(&gadget_subsys);
-	return ret;
+	if (ret)
+		return ret;
+
+#ifdef CONFIG_USB_CONFIGFS_ANDROID_CLASS
+	/* Only its presence matters (see Kconfig): failing is not fatal */
+	if (class_register(&android_usb_class))
+		pr_warn("configfs-gadget: cannot register the android_usb class\n");
+#endif
+	return 0;
 }
 module_init(gadget_cfs_init);
 
 static void __exit gadget_cfs_exit(void)
 {
+#ifdef CONFIG_USB_CONFIGFS_ANDROID_CLASS
+	class_unregister(&android_usb_class);
+#endif
 	configfs_unregister_subsystem(&gadget_subsys);
 }
 module_exit(gadget_cfs_exit);
