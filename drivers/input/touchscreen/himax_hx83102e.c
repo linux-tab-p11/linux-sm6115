@@ -163,6 +163,7 @@ struct himax_ts {
 	bool usb_present;
 	bool pen_btn[2];
 	unsigned long pen_btn_up_since[2];
+	unsigned long pen_btn_down_since[2];
 	unsigned long pen_last_seen;
 	bool pen_touching;
 	struct himax_pen_filter {
@@ -188,27 +189,46 @@ struct himax_ts {
 
 /*
  * While the pen hovers, its data cannot always be decoded: the button bits
- * are missing for up to ~650 ms (the first button is the worst), and the
- * whole pen can be missing for a frame. A held button then turns into a
- * burst of press/release events, which apps see as the eraser toggling.
+ * are missing for ~100 ms at rest and up to ~2 s while the pen moves
+ * (firmware of the TB-J606L), and the whole pen can be missing for a frame. A held button then turns into a burst of
+ * press/release events, which apps see as the eraser toggling. While one
+ * button is held, the other one also shows up pressed for 13-63 ms at times.
  *
- * Report presses immediately, but a release only once the button has stayed
- * up for pen_btn_release_ms while hovering, or pen_btn_release_touch_ms with
- * the tip down. The tip down data is more reliable, but the first frames
- * after the tip touches the screen can miss the buttons too: keep debouncing
- * there, or apps that pick the tool when the tip goes down see the button
- * released. Report the pen leaving only once it has been missing for
- * pen_leave_ms.
+ * Report a press immediately, since a pressed bit is reliable, but a release
+ * only once the button has stayed up for pen_btn_release_ms while hovering,
+ * or pen_btn_release_touch_ms with the tip down; report a press while the
+ * other button is held only once it has lasted pen_btn_both_ms. While the
+ * pen moves the gaps are much longer than at rest: up to ~2 s, most of them
+ * around the tip touching or leaving the screen (see below). The tip down data is more reliable, but the
+ * first frames after the tip touches the screen can miss the buttons too:
+ * keep debouncing there, or apps that pick the tool when the tip goes down
+ * see the button released. Report the pen leaving only once it has been
+ * missing for pen_leave_ms.
  */
-static unsigned int pen_btn_release_ms = 700;
+static unsigned int pen_btn_release_ms = 1200;
 module_param(pen_btn_release_ms, uint, 0644);
 MODULE_PARM_DESC(pen_btn_release_ms,
 		 "Pen button release debounce while hovering, in ms (0 to disable)");
 
-static unsigned int pen_btn_release_touch_ms = 200;
+static unsigned int pen_btn_release_touch_ms = 800;
 module_param(pen_btn_release_touch_ms, uint, 0644);
 MODULE_PARM_DESC(pen_btn_release_touch_ms,
 		 "Pen button release debounce with the tip down, in ms (0 to disable)");
+
+static bool pen_btn_restart_touch = true;
+module_param(pen_btn_restart_touch, bool, 0644);
+MODULE_PARM_DESC(pen_btn_restart_touch,
+		 "Restart a pending pen button release when the tip touches the screen");
+
+static unsigned int pen_btn_both_ms = 80;
+module_param(pen_btn_both_ms, uint, 0644);
+MODULE_PARM_DESC(pen_btn_both_ms,
+		 "Time a button must stay pressed while the other one is held before it is reported, in ms (0 to disable)");
+
+static bool pen_dump;
+module_param(pen_dump, bool, 0644);
+MODULE_PARM_DESC(pen_dump,
+		 "Log the raw pen data of every coordinates frame (debugging)");
 
 static unsigned int pen_leave_ms = 50;
 module_param(pen_leave_ms, uint, 0644);
@@ -971,6 +991,7 @@ static void himax_pen_leave(struct himax_ts *ts)
 	himax_pen_end_stroke(ts);
 	ts->pen_btn[0] = ts->pen_btn[1] = false;
 	ts->pen_btn_up_since[0] = ts->pen_btn_up_since[1] = 0;
+	ts->pen_btn_down_since[0] = ts->pen_btn_down_since[1] = 0;
 	ts->pen_touching = false;
 
 	if (!test_bit(BTN_TOOL_PEN, pen->key))
@@ -1049,6 +1070,16 @@ static bool himax_pen_btn(struct himax_ts *ts, int idx, bool raw, bool hover)
 					pen_btn_release_touch_ms;
 	bool prev = ts->pen_btn[idx];
 
+	if (raw && !prev && ts->pen_btn[!idx] && pen_btn_both_ms) {
+		/* Pressed while the other one is held: confirm it first */
+		if (!ts->pen_btn_down_since[idx])
+			ts->pen_btn_down_since[idx] = jiffies ?: 1;
+		if (time_before(jiffies, ts->pen_btn_down_since[idx] +
+					 msecs_to_jiffies(pen_btn_both_ms)))
+			return false;
+	}
+	ts->pen_btn_down_since[idx] = 0;
+
 	if (raw || !prev) {
 		ts->pen_btn_up_since[idx] = 0;
 		return raw;
@@ -1087,8 +1118,14 @@ static void himax_report_pen_frame(struct himax_ts *ts, const u8 *buf)
 	ts->pen_raw_x = x;
 	ts->pen_raw_y = y;
 
-	/* A release pending from the hover gets the tip down delay from now */
-	if (!hover && !ts->pen_touching) {
+	/*
+	 * The button data is missing longest around the tip touching or
+	 * leaving the screen: a pending release starts over then (when the
+	 * tip touches, only with pen_btn_restart_touch, since a release just
+	 * before a stroke then lasts into it).
+	 */
+	if (hover == ts->pen_touching &&
+	    (hover || pen_btn_restart_touch)) {
 		if (ts->pen_btn_up_since[0])
 			ts->pen_btn_up_since[0] = jiffies ?: 1;
 		if (ts->pen_btn_up_since[1])
@@ -1212,6 +1249,11 @@ static void himax_handle_event(struct himax_ts *ts, const u8 *buf)
 	}
 
 	himax_report_touch(ts, buf);
+	if (pen_dump)
+		dev_info(&ts->spi->dev, "pen %*ph | %*ph\n", HX_PEN_INFO_LEN,
+			 buf + HX_TOUCH_INFO_LEN,
+			 HX_TOUCH_INFO_LEN - HX_POINT_CNT_IDX,
+			 buf + HX_POINT_CNT_IDX);
 	if (ts->pen)
 		himax_report_pen(ts, buf + HX_TOUCH_INFO_LEN);
 }
