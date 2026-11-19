@@ -838,6 +838,10 @@ static bool tcpm_log_full(struct tcpm_port *port)
 }
 
 __printf(2, 0)
+/* DEBUG: also print the log to the kernel console, to keep it in pstore */
+static bool tcpm_log_printk;
+module_param(tcpm_log_printk, bool, 0644);
+
 static void _tcpm_log(struct tcpm_port *port, const char *fmt, va_list args)
 {
 	char tmpbuffer[LOG_BUFFER_ENTRY_SIZE];
@@ -855,6 +859,8 @@ static void _tcpm_log(struct tcpm_port *port, const char *fmt, va_list args)
 	}
 
 	vsnprintf(tmpbuffer, sizeof(tmpbuffer), fmt, args);
+	if (tcpm_log_printk)
+		dev_err(port->dev, "%s\n", tmpbuffer);
 
 	if (tcpm_log_full(port)) {
 		port->logbuffer_head = max(port->logbuffer_head - 1, 0);

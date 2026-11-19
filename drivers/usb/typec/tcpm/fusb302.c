@@ -137,6 +137,10 @@ static bool fusb302_log_full(struct fusb302_chip *chip)
 		(chip->logbuffer_head + 1) % LOG_BUFFER_ENTRIES;
 }
 
+/* DEBUG: also print the log to the kernel console, to keep it in pstore */
+static bool fusb302_log_printk;
+module_param(fusb302_log_printk, bool, 0644);
+
 __printf(2, 0)
 static void _fusb302_log(struct fusb302_chip *chip, const char *fmt,
 			 va_list args)
@@ -153,6 +157,8 @@ static void _fusb302_log(struct fusb302_chip *chip, const char *fmt,
 	}
 
 	vsnprintf(tmpbuffer, sizeof(tmpbuffer), fmt, args);
+	if (fusb302_log_printk)
+		dev_err(chip->dev, "%s\n", tmpbuffer);
 
 	mutex_lock(&chip->logbuffer_lock);
 
