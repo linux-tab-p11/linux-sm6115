@@ -584,6 +584,13 @@ struct camss_params_gtm {
  * @rgb2y:         luminance weights of red, green and blue (6u Q6), and the
  *                 weight of the maximum channel (7u Q6)
  * @ip_cfg:        the two fields of the interpolation configuration (10u)
+ * @dc_min_step:   minimum difference between the consecutive levels of each
+ *                 node of the grid (10u, at most 127; 0 = as collected).
+ *                 A node holds nine increasing luminance levels of its
+ *                 cell: over a nearly flat cell they bunch together, and
+ *                 the module turns the small gradients of the cell into
+ *                 visible steps. The driver spreads them around the middle
+ *                 one before the next frame.
  * @lut:           lookup tables 1 to 6, as the hardware takes them: the
  *                 weights (24, plain values), then the tone curve, the
  *                 scale, the mask curve (64 each) and the positive and
@@ -598,7 +605,8 @@ struct camss_params_ltm {
 	struct v4l2_isp_block_header header;
 	__u8 flags;
 	__u8 rgb2y[4];
-	__u8 _pad[3];
+	__u8 _pad;
+	__u16 dc_min_step;
 	__u16 ip_cfg[2];
 	__u32 lut[CAMSS_LTM_LUT_SIZE];
 	__u32 _pad1;

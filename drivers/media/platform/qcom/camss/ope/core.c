@@ -1249,9 +1249,51 @@ static void ope_ltm_load_lut(struct ope_dev *ope, unsigned int lut, const u32 *d
 		ope_write_pp(ope, OPE_PP_LTM_DMI_DATA, data[i]);
 }
 
+/* Largest minimum step between the levels of a node: 9 levels in 10 bits */
+#define OPE_LTM_DC_MAX_STEP			(0x3ff / 8)
+
+/*
+ * Spread the nine levels of each node (10 bits each, from bit 0 of its three
+ * words) at least step apart, around the middle one, within 0 - 1023.
+ */
+static void ope_ltm_spread(u8 *grid, int step)
+{
+	for (unsigned int i = 0; i < OPE_LTM_DC_NODES_X * OPE_LTM_DC_NODES_Y; i++) {
+		u32 *w = (u32 *)(grid + i * OPE_LTM_DC_NODE_BYTES);
+		u64 lo = w[0] | (u64)w[1] << 32;
+		int v[9];
+		int k;
+
+		for (k = 0; k < 6; k++)
+			v[k] = (lo >> (10 * k)) & 0x3ff;
+		v[6] = ((lo >> 60) | (u64)w[2] << 4) & 0x3ff;
+		v[7] = (w[2] >> 6) & 0x3ff;
+		v[8] = (w[2] >> 16) & 0x3ff;
+
+		for (k = 5; k < 9; k++)
+			v[k] = max(v[k], v[k - 1] + step);
+		for (k = 3; k >= 0; k--)
+			v[k] = min(v[k], v[k + 1] - step);
+		/* What went out of the range moves back in, keeping the steps */
+		for (k = 8; k >= 0; k--)
+			v[k] = min(v[k], 0x3ff - (8 - k) * step);
+		for (k = 0; k < 9; k++)
+			v[k] = max(v[k], k * step);
+
+		lo = 0;
+		for (k = 0; k < 6; k++)
+			lo |= (u64)v[k] << (10 * k);
+		lo |= (u64)v[6] << 60;
+		w[0] = lower_32_bits(lo);
+		w[1] = upper_32_bits(lo);
+		w[2] = (w[2] & GENMASK(31, 26)) | v[6] >> 4 | v[7] << 6 | v[8] << 16;
+	}
+}
+
 /* Compose the grid of the frame from the nodes of the stripes */
 static void ope_ltm_compose(struct ope_ctx *ctx)
 {
+	unsigned int step = ctx->config.ltm.dc_min_step;
 	u8 *grid = ctx->ope->ltm_dc;
 
 	for (unsigned int i = 0; i < OPE_MAX_STRIPE; i++) {
@@ -1266,6 +1308,9 @@ static void ope_ltm_compose(struct ope_ctx *ctx)
 		if (ope_stripe_is_last(stripe))
 			break;
 	}
+
+	if (step)
+		ope_ltm_spread(grid, min(step, OPE_LTM_DC_MAX_STEP));
 }
 
 /* Every frame: the tables, with the grid of the previous frame, in the other bank */
