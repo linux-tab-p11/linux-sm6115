@@ -282,6 +282,9 @@ static void gdsc_retain_ff_on(struct gdsc *sc)
 	regmap_update_bits(sc->regmap, sc->gdscr, mask, mask);
 }
 
+static int gdsc_set_hwmode(struct generic_pm_domain *domain, struct device *dev, bool mode);
+static bool gdsc_get_hwmode(struct generic_pm_domain *domain, struct device *dev);
+
 static int gdsc_enable(struct generic_pm_domain *domain)
 {
 	struct gdsc *sc = domain_to_gdsc(domain);
@@ -337,6 +340,12 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 		udelay(1);
 	}
 
+	/* Back to the HW mode the consumer had chosen before the power off */
+	if (sc->hwmode_restore) {
+		sc->hwmode_restore = false;
+		return gdsc_set_hwmode(domain, NULL, true);
+	}
+
 	return 0;
 }
 
@@ -347,6 +356,20 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_assert_reset(sc);
+
+	/*
+	 * A consumer left the GDSC in HW mode, as the video codecs do with a
+	 * session open, and the domain powers off for system suspend: in HW
+	 * mode the collapse request is not ours to make, and the power on at
+	 * resume would wait for a status that the HW keeps off. Power off in
+	 * SW mode, and give the HW mode back at the next power on.
+	 */
+	if ((sc->flags & HW_CTRL_TRIGGER) && gdsc_get_hwmode(domain, NULL)) {
+		ret = gdsc_set_hwmode(domain, NULL, false);
+		if (ret)
+			return ret;
+		sc->hwmode_restore = true;
+	}
 
 	/* Turn off HW trigger mode if supported */
 	if (sc->flags & HW_CTRL) {
