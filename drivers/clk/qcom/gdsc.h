@@ -72,6 +72,8 @@ struct gdsc {
 	struct reset_controller_dev	*rcdev;
 	unsigned int			*resets;
 	unsigned int			reset_count;
+	/* Powered off in HW mode, to restore at the next power on */
+	bool				hwmode_restore;
 
 	const char 			*supply;
 	struct regulator		*rsupply;
