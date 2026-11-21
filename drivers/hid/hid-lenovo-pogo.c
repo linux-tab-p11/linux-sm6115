@@ -408,26 +408,6 @@ err_stop:
 	return ret;
 }
 
-/*
- * i2c-hid resets the cover on resume (I2C_HID_QUIRK_RESET_ON_RESUME), and
- * takes the interrupt that woke the tablet for the end of the reset: the
- * status report the MCU sent when the cover was opened is dropped, and the
- * MCU only reports changes. Assume the cover is attached again, as at probe;
- * the MCU corrects it on its next change.
- */
-static int __maybe_unused lenovo_pogo_reset_resume(struct hid_device *hdev)
-{
-	struct lenovo_pogo *pogo = hid_get_drvdata(hdev);
-
-	WRITE_ONCE(pogo->status, POGO_STATUS_KB_CONNECT);
-	pogo->status_valid = false;
-
-	if (!READ_ONCE(pogo->removing))
-		schedule_delayed_work(&pogo->status_work, 0);
-
-	return 0;
-}
-
 static void lenovo_pogo_remove(struct hid_device *hdev)
 {
 	struct lenovo_pogo *pogo = hid_get_drvdata(hdev);
@@ -459,9 +439,6 @@ static struct hid_driver lenovo_pogo_driver = {
 	.probe = lenovo_pogo_probe,
 	.remove = lenovo_pogo_remove,
 	.raw_event = lenovo_pogo_raw_event,
-#ifdef CONFIG_PM
-	.reset_resume = lenovo_pogo_reset_resume,
-#endif
 	.input_mapping = lenovo_pogo_input_mapping,
 };
 module_hid_driver(lenovo_pogo_driver);
