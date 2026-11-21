@@ -23,8 +23,10 @@
 #include <linux/device.h>
 #include <linux/hid.h>
 #include <linux/input.h>
+#include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/mutex.h>
 #include <linux/workqueue.h>
 
@@ -54,11 +56,29 @@ struct lenovo_pogo {
 	struct device *touchpad;	/* I2C device, while unbound */
 	struct delayed_work tp_work;
 	unsigned int tp_tries;
+	int tp_irq;			/* watched while the state is unknown */
 	bool removing;
 };
 
 #define POGO_TP_TRIES		30
 #define POGO_TP_RETRY_DELAY	msecs_to_jiffies(1000)
+
+/*
+ * Input from a cover the MCU never reported, while the state is unknown
+ * after boot: the cover was attached at boot
+ */
+static void lenovo_pogo_attached_at_boot(struct lenovo_pogo *pogo,
+					 const char *what)
+{
+	if (pogo->status_valid ||
+	    (READ_ONCE(pogo->status) & POGO_STATUS_KB_CONNECT))
+		return;
+
+	hid_info(pogo->hdev, "%s input: cover attached at boot\n", what);
+	WRITE_ONCE(pogo->status, POGO_STATUS_KB_CONNECT);
+	if (!READ_ONCE(pogo->removing))
+		schedule_delayed_work(&pogo->status_work, 0);
+}
 
 /* Touchpad handling */
 
@@ -140,6 +160,57 @@ static void lenovo_pogo_tp_work(struct work_struct *work)
 	mutex_unlock(&pogo->tp_lock);
 }
 
+/*
+ * A touch raises the interrupt of the touchpad bridge even while the
+ * touchpad is unbound, but only with the cover attached. Nobody reads the
+ * report, so the level interrupt stays asserted: keep it disabled until
+ * the status work frees it, before the touchpad is bound again.
+ */
+static irqreturn_t lenovo_pogo_tp_irq(int irq, void *data)
+{
+	struct lenovo_pogo *pogo = data;
+
+	disable_irq_nosync(irq);
+	lenovo_pogo_attached_at_boot(pogo, "touchpad");
+
+	return IRQ_HANDLED;
+}
+
+/* With tp_lock held and the touchpad unbound */
+static void lenovo_pogo_watch_touchpad(struct lenovo_pogo *pogo)
+{
+	int irq, ret;
+
+	if (pogo->tp_irq)
+		return;
+
+	/* The I2C core clears client->irq when the driver goes away */
+	irq = fwnode_irq_get(dev_fwnode(pogo->touchpad), 0);
+	if (irq <= 0) {
+		hid_warn(pogo->hdev, "no touchpad interrupt: %d\n", irq);
+		return;
+	}
+
+	ret = request_threaded_irq(irq, NULL, lenovo_pogo_tp_irq,
+				   IRQF_ONESHOT, "lenovo-pogo-touchpad", pogo);
+	if (ret) {
+		hid_warn(pogo->hdev, "cannot watch the touchpad: %d\n", ret);
+		return;
+	}
+	pogo->tp_irq = irq;
+}
+
+/* Not from the interrupt thread, which free_irq() waits for */
+static void lenovo_pogo_unwatch_touchpad(struct lenovo_pogo *pogo)
+{
+	mutex_lock(&pogo->tp_lock);
+	if (pogo->tp_irq) {
+		free_irq(pogo->tp_irq, pogo);
+		pogo->tp_irq = 0;
+	}
+	mutex_unlock(&pogo->tp_lock);
+}
+
 static void lenovo_pogo_set_touchpad(struct lenovo_pogo *pogo, bool present)
 {
 	struct device *dev;
@@ -160,6 +231,8 @@ static void lenovo_pogo_set_touchpad(struct lenovo_pogo *pogo, bool present)
 			device_release_driver(pogo->touchpad);
 		}
 	}
+	if (!present && !pogo->status_valid && pogo->touchpad)
+		lenovo_pogo_watch_touchpad(pogo);
 	mutex_unlock(&pogo->tp_lock);
 }
 
@@ -239,6 +312,10 @@ static void lenovo_pogo_status_work(struct work_struct *work)
 
 	lenovo_pogo_report_tp_suspend(pogo, status);
 
+	/* The state is known: no need to watch the touchpad any more */
+	if (present || pogo->status_valid)
+		lenovo_pogo_unwatch_touchpad(pogo);
+
 	if (present == pogo->kbd_present)
 		return;
 
@@ -290,9 +367,16 @@ static int lenovo_pogo_raw_event(struct hid_device *hdev,
 {
 	struct lenovo_pogo *pogo = hid_get_drvdata(hdev);
 
-	if (report->id == POGO_STATUS_REPORT_ID &&
-	    size >= POGO_STATUS_REPORT_SIZE)
-		lenovo_pogo_parse_status(pogo, data);
+	if (report->id == POGO_STATUS_REPORT_ID) {
+		if (size >= POGO_STATUS_REPORT_SIZE)
+			lenovo_pogo_parse_status(pogo, data);
+	} else {
+		/*
+		 * The report itself is lost, as there is no input device
+		 * yet
+		 */
+		lenovo_pogo_attached_at_boot(pogo, "keyboard");
+	}
 
 	return 0;
 }
@@ -376,7 +460,11 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	/*
 	 * The MCU only reports the cover state when it changes: it does not
 	 * implement GET_REPORT, and answers any request with its HID
-	 * descriptor. Assume the cover is attached until told otherwise.
+	 * descriptor; the touchpad answers whether or not the cover is
+	 * there. Start as detached, the common case at boot, without the
+	 * keyboard input devices: the first report of the keyboard, a touch
+	 * on the touchpad or a report of the MCU tells otherwise. The work
+	 * below unbinds the touchpad.
 	 */
 	pogo->kbd_present = true;
 	INIT_DELAYED_WORK(&pogo->status_work, lenovo_pogo_status_work);
@@ -392,7 +480,7 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	if (ret)
 		return ret;
 
-	ret = hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+	ret = hid_hw_start(hdev, HID_CONNECT_DEFAULT & ~HID_CONNECT_HIDINPUT);
 	if (ret)
 		return ret;
 
@@ -400,6 +488,8 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	ret = hid_hw_open(hdev);
 	if (ret)
 		goto err_stop;
+
+	schedule_delayed_work(&pogo->status_work, 0);
 
 	return 0;
 
@@ -415,6 +505,7 @@ static void lenovo_pogo_remove(struct hid_device *hdev)
 	WRITE_ONCE(pogo->removing, true);
 	cancel_delayed_work_sync(&pogo->status_work);
 	cancel_delayed_work_sync(&pogo->tp_work);
+	lenovo_pogo_unwatch_touchpad(pogo);
 
 	/* Give the touchpad back to its driver, in one last try */
 	mutex_lock(&pogo->tp_lock);
