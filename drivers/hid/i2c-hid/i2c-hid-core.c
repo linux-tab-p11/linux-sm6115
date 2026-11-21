@@ -67,6 +67,9 @@
 #define I2C_HID_STARTED		0
 #define I2C_HID_RESET_PENDING	1
 
+/* How long resume lets the handler read a pending report before a reset */
+#define I2C_HID_RESUME_DRAIN_MS	20
+
 #define I2C_HID_PWR_ON		0x00
 #define I2C_HID_PWR_SLEEP	0x01
 
@@ -1039,6 +1042,14 @@ static int i2c_hid_core_resume(struct i2c_hid *ihid)
 	 * let's still reset them here.
 	 */
 	if (ihid->quirks & I2C_HID_QUIRK_RESET_ON_RESUME) {
+		/*
+		 * Let the handler read an input report that is already pending,
+		 * such as the one that woke the system up: the reset would
+		 * replace it with its own acknowledgement
+		 */
+		msleep(I2C_HID_RESUME_DRAIN_MS);
+		synchronize_irq(client->irq);
+
 		mutex_lock(&ihid->reset_lock);
 		ret = i2c_hid_start_hwreset(ihid);
 		if (ret == 0)
