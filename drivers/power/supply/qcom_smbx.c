@@ -445,6 +445,15 @@ struct smb_match_data;
  * @thermal_state:	Current cooling state, 0 for no limit
  * @charge_inhibit:	Charging stopped from userspace (charge_behaviour), the
  *			input still powers the device
+ * @limit_work:		Worker following the battery level for the thresholds
+ * @limit_batt:		Battery with the charge threshold extension, NULL until
+ *			it is found
+ * @limit_tries:	Attempts left to find the battery
+ * @start_threshold:	Battery level below which charging resumes, 0 for 5%
+ *			below @end_threshold
+ * @end_threshold:	Battery level at which charging stops, 100 for no limit
+ * @limit_inhibit:	Charging stopped by @end_threshold, the input still
+ *			powers the device
  * @cable_irq:		USB plugin IRQ
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
@@ -502,6 +511,12 @@ struct smb_chip {
 	unsigned int thermal_levels;
 	unsigned long thermal_state;
 	bool charge_inhibit;
+	struct delayed_work limit_work;
+	struct power_supply *limit_batt;
+	unsigned int limit_tries;
+	int start_threshold;
+	int end_threshold;
+	bool limit_inhibit;
 	int cable_irq;
 	bool wakeup_enabled;
 
@@ -1295,7 +1310,7 @@ static int smb_apply_temp_zone(struct smb_chip *chip, enum smb_temp_zone zone)
 	bool cool = zone == SMB_TEMP_COOL || zone == SMB_TEMP_UNKNOWN;
 	bool warm = zone == SMB_TEMP_WARM || zone == SMB_TEMP_UNKNOWN;
 	bool enable = zone != SMB_TEMP_COLD && zone != SMB_TEMP_HOT &&
-		      !chip->charge_inhibit;
+		      !chip->charge_inhibit && !chip->limit_inhibit;
 	int rc;
 
 	if (cool && chip->alert_low_fcc_ua > 0)
@@ -1400,6 +1415,193 @@ static void smb_jeita_work(struct work_struct *work)
 
 	queue_delayed_work(system_freezable_wq, &chip->jeita_work,
 			   msecs_to_jiffies(SMB_JEITA_POLL_MS));
+}
+
+/*
+ * Charge thresholds: stop charging when the battery reaches the end threshold
+ * and resume below the start threshold, keeping the input on (as with
+ * charge_behaviour). They are properties of the battery this charger supplies
+ * (charge_control_start_threshold and charge_control_end_threshold, through a
+ * power supply extension), where desktops look for them.
+ */
+#define SMB_LIMIT_POLL_MS			60000
+#define SMB_LIMIT_FIND_MS			2000
+#define SMB_LIMIT_FIND_TRIES			30
+#define SMB_LIMIT_DEFAULT_HYST			5
+
+static const struct power_supply_ext smb_batt_ext;
+
+/* The fuel gauge may probe after the charger: look for the battery a while */
+static bool smb_limit_find_battery(struct smb_chip *chip)
+{
+	struct power_supply *batt = chip->chg_psy;
+	int rc;
+
+	if (power_supply_for_each_psy(&batt, smb_match_battery) <= 0) {
+		if (chip->limit_tries) {
+			chip->limit_tries--;
+			queue_delayed_work(system_freezable_wq,
+					   &chip->limit_work,
+					   msecs_to_jiffies(SMB_LIMIT_FIND_MS));
+		} else {
+			dev_info(chip->dev,
+				 "no battery found, no charge thresholds\n");
+		}
+		return false;
+	}
+
+	rc = power_supply_register_extension(batt, &smb_batt_ext, chip->dev,
+					     chip);
+	if (rc < 0) {
+		dev_warn(chip->dev, "Couldn't add charge thresholds to %s: %d\n",
+			 batt->desc->name, rc);
+		put_device(&batt->dev);
+		return false;
+	}
+
+	chip->limit_batt = batt;
+	return true;
+}
+
+static void smb_limit_work(struct work_struct *work)
+{
+	struct smb_chip *chip = container_of(to_delayed_work(work),
+					     struct smb_chip, limit_work);
+	int end = READ_ONCE(chip->end_threshold);
+	int start = READ_ONCE(chip->start_threshold);
+	bool inhibit = chip->limit_inhibit;
+	int capacity = -1, rc;
+
+	if (!chip->limit_batt && !smb_limit_find_battery(chip))
+		return;
+
+	if (end >= 100) {
+		inhibit = false;
+	} else if (!smb_get_batt_prop(chip, POWER_SUPPLY_PROP_CAPACITY,
+				      &capacity)) {
+		start = start ? min(start, end) : end - SMB_LIMIT_DEFAULT_HYST;
+		if (capacity >= end)
+			inhibit = true;
+		else if (capacity < start)
+			inhibit = false;
+	}
+
+	if (inhibit != chip->limit_inhibit) {
+		mutex_lock(&chip->limits_lock);
+		chip->limit_inhibit = inhibit;
+		rc = smb_apply_temp_zone(chip, chip->temp_zone);
+		if (rc < 0)
+			chip->limit_inhibit = !inhibit;
+		mutex_unlock(&chip->limits_lock);
+
+		if (rc < 0) {
+			dev_err(chip->dev, "Couldn't apply charge threshold: %d\n",
+				rc);
+		} else {
+			if (capacity < 0)
+				dev_info(chip->dev,
+					 "no charge threshold: charging resumed\n");
+			else
+				dev_info(chip->dev, "battery at %d%%: charging %s\n",
+					 capacity, inhibit ? "stopped" : "resumed");
+			power_supply_changed(chip->chg_psy);
+		}
+	}
+
+	if (end < 100)
+		queue_delayed_work(system_freezable_wq, &chip->limit_work,
+				   msecs_to_jiffies(SMB_LIMIT_POLL_MS));
+}
+
+static const enum power_supply_property smb_batt_ext_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+};
+
+static int smb_batt_ext_get_property(struct power_supply *psy,
+				     const struct power_supply_ext *ext,
+				     void *data, enum power_supply_property psp,
+				     union power_supply_propval *val)
+{
+	struct smb_chip *chip = data;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		val->intval = READ_ONCE(chip->start_threshold);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		val->intval = READ_ONCE(chip->end_threshold);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int smb_batt_ext_set_property(struct power_supply *psy,
+				     const struct power_supply_ext *ext,
+				     void *data, enum power_supply_property psp,
+				     const union power_supply_propval *val)
+{
+	struct smb_chip *chip = data;
+
+	if (val->intval < 0 || val->intval > 100)
+		return -EINVAL;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		WRITE_ONCE(chip->start_threshold, val->intval);
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		WRITE_ONCE(chip->end_threshold, val->intval);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	mod_delayed_work(system_freezable_wq, &chip->limit_work, 0);
+	return 0;
+}
+
+static int smb_batt_ext_property_is_writeable(struct power_supply *psy,
+					      const struct power_supply_ext *ext,
+					      void *data,
+					      enum power_supply_property psp)
+{
+	return true;
+}
+
+static const struct power_supply_ext smb_batt_ext = {
+	.name = "qcom-smbx-charge-control",
+	.properties = smb_batt_ext_props,
+	.num_properties = ARRAY_SIZE(smb_batt_ext_props),
+	.get_property = smb_batt_ext_get_property,
+	.set_property = smb_batt_ext_set_property,
+	.property_is_writeable = smb_batt_ext_property_is_writeable,
+};
+
+static void smb_limit_remove(void *data)
+{
+	struct smb_chip *chip = data;
+
+	cancel_delayed_work_sync(&chip->limit_work);
+	if (chip->limit_batt) {
+		power_supply_unregister_extension(chip->limit_batt,
+						  &smb_batt_ext);
+		/* A threshold written meanwhile queued the work again */
+		cancel_delayed_work_sync(&chip->limit_work);
+		put_device(&chip->limit_batt->dev);
+	}
+}
+
+static int smb_limit_init(struct smb_chip *chip)
+{
+	chip->start_threshold = 0;
+	chip->end_threshold = 100;
+	chip->limit_tries = SMB_LIMIT_FIND_TRIES;
+	INIT_DELAYED_WORK(&chip->limit_work, smb_limit_work);
+	queue_delayed_work(system_freezable_wq, &chip->limit_work, 0);
+
+	return devm_add_action_or_reset(chip->dev, smb_limit_remove, chip);
 }
 
 static int smb_get_max_state(struct thermal_cooling_device *cdev,
@@ -2104,6 +2306,11 @@ static int smb_probe(struct platform_device *pdev)
 					     "Failed to init JEITA work\n");
 		queue_delayed_work(system_freezable_wq, &chip->jeita_work, 0);
 	}
+	rc = smb_limit_init(chip);
+	if (rc)
+		return dev_err_probe(chip->dev, rc,
+				     "Failed to init charge thresholds\n");
+
 	/* Pick up a Type-C current that arrived before */
 	if (READ_ONCE(chip->typec_current_ua))
 		schedule_delayed_work(&chip->status_change_work, 0);
