@@ -23,6 +23,7 @@
 #include <linux/fs_parser.h>
 #include <linux/hid.h>
 #include <linux/mm.h>
+#include <linux/sched/mm.h>
 #include <linux/module.h>
 #include <linux/scatterlist.h>
 #include <linux/sched/signal.h>
@@ -880,7 +881,12 @@ static void ffs_user_copy_worker(struct work_struct *work)
 			kthread_use_mm(io_data->mm);
 			ret = ffs_copy_to_iter(io_data->buf, ret, &io_data->data);
 			kthread_unuse_mm(io_data->mm);
-			mmput(io_data->mm);
+			/*
+			 * If the process has exited meanwhile, this is the last
+			 * reference: __mmput() would run exit_aio(), which waits
+			 * for this very request, completed only below.
+			 */
+			mmput_async(io_data->mm);
 		} else {
 			ret = -EFAULT;
 		}
