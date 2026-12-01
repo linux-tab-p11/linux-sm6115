@@ -52,6 +52,11 @@
 #define I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND	BIT(5)
 #define I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME BIT(6)
 #define I2C_HID_QUIRK_RE_POWER_ON		BIT(7)
+#define I2C_HID_QUIRK_STATUS_IN_RESET_ACK	BIT(8)
+
+/* I2C_HID_QUIRK_STATUS_IN_RESET_ACK: report ID and size of the status */
+#define I2C_HID_RESET_ACK_STATUS_ID		0x06
+#define I2C_HID_RESET_ACK_STATUS_SIZE		7
 
 /* Command opcodes */
 #define I2C_HID_OPCODE_RESET			0x01
@@ -166,7 +171,8 @@ static const struct i2c_hid_quirks {
 		 I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND },
 	{ USB_VENDOR_ID_LENOVO, I2C_DEVICE_ID_LENOVO_TB_J606_KEYBOARD,
 		 I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND |
-		 I2C_HID_QUIRK_RESET_ON_RESUME },
+		 I2C_HID_QUIRK_RESET_ON_RESUME |
+		 I2C_HID_QUIRK_STATUS_IN_RESET_ACK },
 	{ I2C_VENDOR_ID_GOODIX, I2C_DEVICE_ID_GOODIX_0D42,
 		 I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME },
 	{ I2C_VENDOR_ID_BLTP, I2C_PRODUCT_ID_BLTP7853,
@@ -543,6 +549,28 @@ static int i2c_hid_finish_hwreset(struct i2c_hid *ihid)
 	return ret;
 }
 
+/*
+ * The keyboard MCU of the Lenovo Tab P11 acknowledges a reset with its status
+ * report, but for the length and the report ID, which are zero. This is the
+ * only way to ask for it: deliver it as the report that the MCU sends when
+ * its status changes. The second byte of the status, the version of the
+ * firmware, tells it from a spurious interrupt.
+ */
+static void i2c_hid_reset_ack_status(struct i2c_hid *ihid, int size)
+{
+	u8 *report = ihid->inbuf + sizeof(__le16);
+
+	if (size < sizeof(__le16) + I2C_HID_RESET_ACK_STATUS_SIZE ||
+	    report[0] || !report[2] ||
+	    !test_bit(I2C_HID_STARTED, &ihid->flags))
+		return;
+
+	report[0] = I2C_HID_RESET_ACK_STATUS_ID;
+	hid_safe_input_report(ihid->hid, HID_INPUT_REPORT, report,
+			      ihid->bufsize - sizeof(__le16),
+			      I2C_HID_RESET_ACK_STATUS_SIZE, 1);
+}
+
 static void i2c_hid_get_input(struct i2c_hid *ihid)
 {
 	u16 size = le16_to_cpu(ihid->hdesc.wMaxInputLength);
@@ -568,6 +596,8 @@ static void i2c_hid_get_input(struct i2c_hid *ihid)
 		/* host or device initiated RESET completed */
 		if (test_and_clear_bit(I2C_HID_RESET_PENDING, &ihid->flags))
 			wake_up(&ihid->wait);
+		if (ihid->quirks & I2C_HID_QUIRK_STATUS_IN_RESET_ACK)
+			i2c_hid_reset_ack_status(ihid, size);
 		return;
 	}
 
