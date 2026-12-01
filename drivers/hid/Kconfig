@@ -627,6 +627,7 @@ config HID_LED
 
 config HID_LENOVO_POGO
 	tristate "Lenovo Tab P11 keyboard cover"
+	depends on I2C
 	help
 	  Support for the keyboard cover of the Lenovo Tab P11 (TB-J606),
 	  connected through pogo pins and exposed as HID over I2C devices.
