@@ -54,6 +54,7 @@ struct lenovo_pogo {
 	u8 status;
 	bool status_valid;
 	bool kbd_present;
+	bool kbd_known;			/* kbd_present is valid */
 	bool tp_suspended;
 	struct mutex tp_lock;		/* protects the fields below */
 	struct device *touchpad;	/* I2C device, while unbound */
@@ -65,6 +66,8 @@ struct lenovo_pogo {
 	unsigned long last_input;	/* jiffies */
 	bool removing;
 };
+
+#define POGO_STATUS_TIMEOUT	msecs_to_jiffies(1000)
 
 #define POGO_TP_TRIES		30
 #define POGO_TP_RETRY_DELAY	msecs_to_jiffies(1000)
@@ -257,7 +260,10 @@ static int lenovo_pogo_reset(struct lenovo_pogo *pogo)
 	if (!client)
 		return -ENODEV;
 
-	/* i2c-hid reads the acknowledgement, and ignores it */
+	/*
+	 * i2c-hid reads the acknowledgement, which carries the status, and
+	 * delivers it as a status report
+	 */
 	ret = i2c_master_send(client, cmd, sizeof(cmd));
 	if (ret < 0)
 		return ret;
@@ -457,7 +463,7 @@ static void lenovo_pogo_status_work(struct work_struct *work)
 	if (present || pogo->status_valid)
 		lenovo_pogo_unwatch_touchpad(pogo);
 
-	if (present == pogo->kbd_present)
+	if (pogo->kbd_known && present == pogo->kbd_present)
 		return;
 
 	/*
@@ -477,6 +483,7 @@ static void lenovo_pogo_status_work(struct work_struct *work)
 
 	lenovo_pogo_set_touchpad(pogo, present);
 	WRITE_ONCE(pogo->kbd_present, present);
+	pogo->kbd_known = true;
 
 	if (present && !READ_ONCE(pogo->removing)) {
 		WRITE_ONCE(pogo->last_input, jiffies);
@@ -506,7 +513,7 @@ static void lenovo_pogo_parse_status(struct lenovo_pogo *pogo, const u8 *data)
 	pogo->status_valid = true;
 
 	if (!READ_ONCE(pogo->removing))
-		schedule_delayed_work(&pogo->status_work, 0);
+		mod_delayed_work(system_percpu_wq, &pogo->status_work, 0);
 }
 
 static int lenovo_pogo_raw_event(struct hid_device *hdev,
@@ -606,16 +613,6 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 		return -ENOMEM;
 
 	pogo->hdev = hdev;
-	/*
-	 * The MCU only reports the cover state when it changes: it does not
-	 * implement GET_REPORT, and answers any request with its HID
-	 * descriptor; the touchpad answers whether or not the cover is
-	 * there. Start as detached, the common case at boot, without the
-	 * keyboard input devices: the first report of the keyboard, a touch
-	 * on the touchpad or a report of the MCU tells otherwise. The work
-	 * below unbinds the touchpad.
-	 */
-	pogo->kbd_present = true;
 	INIT_DELAYED_WORK(&pogo->status_work, lenovo_pogo_status_work);
 	INIT_DELAYED_WORK(&pogo->tp_work, lenovo_pogo_tp_work);
 	INIT_DELAYED_WORK(&pogo->idle_work, lenovo_pogo_idle_work);
@@ -644,7 +641,20 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	if (ret)
 		goto err_close;
 
-	schedule_delayed_work(&pogo->status_work, 0);
+	/*
+	 * The MCU only reports the cover state when it changes, and does not
+	 * implement GET_REPORT, but a reset makes it tell. The touchpad is of
+	 * no help: its MCU answers whether or not the cover is there. Without
+	 * an answer, start as detached: the first report of the keyboard or a
+	 * touch on the touchpad tells otherwise.
+	 */
+	hid_device_io_start(hdev);
+	ret = lenovo_pogo_reset(pogo);
+	if (ret)
+		hid_warn(hdev, "failed to reset the MCU: %d\n", ret);
+	if (!pogo->status_valid)
+		schedule_delayed_work(&pogo->status_work,
+				      POGO_STATUS_TIMEOUT);
 
 	return 0;
 
