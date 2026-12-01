@@ -16,12 +16,15 @@
  *  - reports KEY_F23 and KEY_F22 (touchpad off and on) when the MCU
  *    suspends or resumes the touchpad: it does so by itself on Ctrl+Shift+T,
  *    and the T key never reaches the host;
+ *  - resets the keyboard MCU when the cover is idle, before it falls asleep
+ *    and the touchpad with it;
  *  - maps the Lenovo specific consumer usages to standard key codes.
  */
 
 #include <linux/bitfield.h>
 #include <linux/device.h>
 #include <linux/hid.h>
+#include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
@@ -57,11 +60,17 @@ struct lenovo_pogo {
 	struct delayed_work tp_work;
 	unsigned int tp_tries;
 	int tp_irq;			/* watched while the state is unknown */
+	struct input_handler tp_handler;
+	struct delayed_work idle_work;
+	unsigned long last_input;	/* jiffies */
 	bool removing;
 };
 
 #define POGO_TP_TRIES		30
 #define POGO_TP_RETRY_DELAY	msecs_to_jiffies(1000)
+
+/* The MCU falls asleep after about 10 minutes */
+#define POGO_IDLE_TIMEOUT	secs_to_jiffies(9 * 60)
 
 /*
  * Input from a cover the MCU never reported, while the state is unknown
@@ -236,6 +245,138 @@ static void lenovo_pogo_set_touchpad(struct lenovo_pogo *pogo, bool present)
 	mutex_unlock(&pogo->tp_lock);
 }
 
+/* Idle handling */
+
+/* HID over I2C RESET command, to the command register of the MCU */
+static int lenovo_pogo_reset(struct lenovo_pogo *pogo)
+{
+	static const u8 cmd[] = { 0x05, 0x00, 0x00, 0x01 };
+	struct i2c_client *client = i2c_verify_client(pogo->hdev->dev.parent);
+	int ret;
+
+	if (!client)
+		return -ENODEV;
+
+	/* i2c-hid reads the acknowledgement, and ignores it */
+	ret = i2c_master_send(client, cmd, sizeof(cmd));
+	if (ret < 0)
+		return ret;
+
+	return ret == sizeof(cmd) ? 0 : -EIO;
+}
+
+/*
+ * With no input from the keyboard or the touchpad for about 10 minutes, the
+ * MCU falls asleep: from then on only a key or a click wakes it up, while
+ * touches raise no interrupt. Neither SET_POWER nor a reset of the touchpad
+ * help, only a reset of the keyboard MCU does: reset it before that happens.
+ *
+ * The workqueue is freezable: during a system suspend the MCU may sleep, as
+ * i2c-hid resets it on resume.
+ */
+static void lenovo_pogo_idle_work(struct work_struct *work)
+{
+	struct lenovo_pogo *pogo = container_of(to_delayed_work(work),
+						struct lenovo_pogo, idle_work);
+	unsigned long now = jiffies, next;
+	int ret;
+
+	/* The status work schedules it again when the cover is attached */
+	if (READ_ONCE(pogo->removing) || !READ_ONCE(pogo->kbd_present))
+		return;
+
+	next = READ_ONCE(pogo->last_input) + POGO_IDLE_TIMEOUT;
+	if (time_before(now, next)) {
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &pogo->idle_work, next - now);
+		return;
+	}
+
+	/* The reset could enable a touchpad that the user disabled */
+	if (!(READ_ONCE(pogo->status) & POGO_STATUS_TP_SUSPEND)) {
+		ret = lenovo_pogo_reset(pogo);
+		hid_dbg(pogo->hdev, "idle, reset the MCU: %d\n", ret);
+	}
+
+	queue_delayed_work(system_freezable_power_efficient_wq,
+			   &pogo->idle_work, POGO_IDLE_TIMEOUT);
+}
+
+/* An input handler on the touchpad, that only notes that it is being used */
+static void lenovo_pogo_tp_event(struct input_handle *handle,
+				 unsigned int type, unsigned int code,
+				 int value)
+{
+	struct lenovo_pogo *pogo = handle->handler->private;
+
+	WRITE_ONCE(pogo->last_input, jiffies);
+}
+
+static int lenovo_pogo_tp_connect(struct input_handler *handler,
+				  struct input_dev *dev,
+				  const struct input_device_id *id)
+{
+	struct input_handle *handle;
+	int ret;
+
+	handle = kzalloc_obj(*handle);
+	if (!handle)
+		return -ENOMEM;
+
+	handle->dev = dev;
+	handle->handler = handler;
+	handle->name = "lenovo-pogo";
+
+	ret = input_register_handle(handle);
+	if (ret)
+		goto err_free;
+
+	ret = input_open_device(handle);
+	if (ret)
+		goto err_unregister;
+
+	return 0;
+
+err_unregister:
+	input_unregister_handle(handle);
+err_free:
+	kfree(handle);
+	return ret;
+}
+
+static void lenovo_pogo_tp_disconnect(struct input_handle *handle)
+{
+	input_close_device(handle);
+	input_unregister_handle(handle);
+	kfree(handle);
+}
+
+static const struct input_device_id lenovo_pogo_tp_ids[] = {
+	{
+		.flags = INPUT_DEVICE_ID_MATCH_BUS |
+			 INPUT_DEVICE_ID_MATCH_VENDOR |
+			 INPUT_DEVICE_ID_MATCH_PRODUCT,
+		.bustype = BUS_I2C,
+		.vendor = USB_VENDOR_ID_ELAN,
+		.product = I2C_DEVICE_ID_LENOVO_TB_J606_TOUCHPAD,
+	},
+	{ }
+};
+
+static int lenovo_pogo_tp_handler_init(struct lenovo_pogo *pogo)
+{
+	struct input_handler *handler = &pogo->tp_handler;
+
+	handler->private = pogo;
+	handler->event = lenovo_pogo_tp_event;
+	handler->connect = lenovo_pogo_tp_connect;
+	handler->disconnect = lenovo_pogo_tp_disconnect;
+	handler->name = "lenovo-pogo";
+	handler->id_table = lenovo_pogo_tp_ids;
+
+	return input_register_handler(handler);
+}
+
 /* Keyboard handling */
 
 static void lenovo_pogo_set_keyboard(struct lenovo_pogo *pogo, bool present)
@@ -335,7 +476,13 @@ static void lenovo_pogo_status_work(struct work_struct *work)
 	up(&hdev->driver_input_lock);
 
 	lenovo_pogo_set_touchpad(pogo, present);
-	pogo->kbd_present = present;
+	WRITE_ONCE(pogo->kbd_present, present);
+
+	if (present && !READ_ONCE(pogo->removing)) {
+		WRITE_ONCE(pogo->last_input, jiffies);
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &pogo->idle_work, POGO_IDLE_TIMEOUT);
+	}
 }
 
 static void lenovo_pogo_parse_status(struct lenovo_pogo *pogo, const u8 *data)
@@ -366,6 +513,8 @@ static int lenovo_pogo_raw_event(struct hid_device *hdev,
 				 struct hid_report *report, u8 *data, int size)
 {
 	struct lenovo_pogo *pogo = hid_get_drvdata(hdev);
+
+	WRITE_ONCE(pogo->last_input, jiffies);
 
 	if (report->id == POGO_STATUS_REPORT_ID) {
 		if (size >= POGO_STATUS_REPORT_SIZE)
@@ -469,6 +618,8 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	pogo->kbd_present = true;
 	INIT_DELAYED_WORK(&pogo->status_work, lenovo_pogo_status_work);
 	INIT_DELAYED_WORK(&pogo->tp_work, lenovo_pogo_tp_work);
+	INIT_DELAYED_WORK(&pogo->idle_work, lenovo_pogo_idle_work);
+	pogo->last_input = jiffies;
 	mutex_init(&pogo->tp_lock);
 	hid_set_drvdata(hdev, pogo);
 
@@ -489,10 +640,19 @@ static int lenovo_pogo_probe(struct hid_device *hdev,
 	if (ret)
 		goto err_stop;
 
+	ret = lenovo_pogo_tp_handler_init(pogo);
+	if (ret)
+		goto err_close;
+
 	schedule_delayed_work(&pogo->status_work, 0);
 
 	return 0;
 
+err_close:
+	/* A report may have scheduled it */
+	WRITE_ONCE(pogo->removing, true);
+	cancel_delayed_work_sync(&pogo->status_work);
+	hid_hw_close(hdev);
 err_stop:
 	hid_hw_stop(hdev);
 	return ret;
@@ -504,8 +664,10 @@ static void lenovo_pogo_remove(struct hid_device *hdev)
 
 	WRITE_ONCE(pogo->removing, true);
 	cancel_delayed_work_sync(&pogo->status_work);
+	cancel_delayed_work_sync(&pogo->idle_work);
 	cancel_delayed_work_sync(&pogo->tp_work);
 	lenovo_pogo_unwatch_touchpad(pogo);
+	input_unregister_handler(&pogo->tp_handler);
 
 	/* Give the touchpad back to its driver, in one last try */
 	mutex_lock(&pogo->tp_lock);
