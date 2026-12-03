@@ -226,7 +226,11 @@ static int idletimer_resume(struct notifier_block *notifier,
 	unsigned long time_diff, now = jiffies;
 	struct idletimer_tg *timer = container_of(notifier,
 						  struct idletimer_tg, pm_nb);
-	if (!timer)
+	/*
+	 * An alarm timer counts on CLOCK_BOOTTIME, suspend included, and its
+	 * timer_list is never set up (the v1 timer is not zeroed either).
+	 */
+	if (timer->timer_type & XT_IDLETIMER_ALARM)
 		return NOTIFY_DONE;
 
 	switch (pm_event) {
