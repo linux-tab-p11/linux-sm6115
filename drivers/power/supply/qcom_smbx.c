@@ -829,7 +829,15 @@ static void smb_status_change_work(struct work_struct *work)
 		return;
 	}
 
-	if (rc < 0) {
+	/*
+	 * A Type-C source that advertises its current needs no BC1.2 result,
+	 * which may never come: on the USB-C port of a laptop with Power
+	 * Delivery the detection never finished, and the charger stayed at
+	 * the 500 mA of the hardware.
+	 */
+	if (rc < 0 && READ_ONCE(chip->typec_current_ua)) {
+		charger_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	} else if (rc < 0) {
 		rc = regmap_update_bits(chip->regmap, chip->base + CMD_APSD,
 					APSD_RERUN_BIT, APSD_RERUN_BIT);
 		schedule_delayed_work(&chip->status_change_work,
