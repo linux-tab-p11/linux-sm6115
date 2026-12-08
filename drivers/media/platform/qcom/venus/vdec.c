@@ -1422,11 +1422,23 @@ static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
 	mutex_unlock(&inst->lock);
 }
 
+static int vdec_buf_prepare(struct vb2_buffer *vb)
+{
+	int ret = venus_helper_vb2_buf_prepare(vb);
+
+	/* The CPU writes the bitstream and Venus does not snoop its caches */
+	if (!ret && V4L2_TYPE_IS_OUTPUT(vb->type) &&
+	    vb->memory == VB2_MEMORY_DMABUF)
+		vb2_dma_contig_sync_dmabuf_for_device(vb, 0);
+
+	return ret;
+}
+
 static const struct vb2_ops vdec_vb2_ops = {
 	.queue_setup = vdec_queue_setup,
 	.buf_init = vdec_buf_init,
 	.buf_cleanup = vdec_buf_cleanup,
-	.buf_prepare = venus_helper_vb2_buf_prepare,
+	.buf_prepare = vdec_buf_prepare,
 	.start_streaming = vdec_start_streaming,
 	.stop_streaming = vdec_stop_streaming,
 	.buf_queue = vdec_vb2_buf_queue,
