@@ -860,6 +860,67 @@ int vb2_dma_contig_set_max_seg_size(struct device *dev, unsigned int size)
 }
 EXPORT_SYMBOL_GPL(vb2_dma_contig_set_max_seg_size);
 
+/*
+ * DMA_BUF_IOCTL_SYNC always syncs the whole dma-buf, which for a large
+ * bitstream buffer holding a small frame costs more than coding it. These
+ * sync only the scatterlist entries that hold the first bytesused bytes.
+ */
+static unsigned int vb2_dc_payload_nents(struct vb2_dc_buf *buf,
+					 unsigned int bytesused)
+{
+	unsigned int nents = 0, length = 0, i;
+	struct scatterlist *sg;
+
+	for_each_sgtable_sg(buf->dma_sgt, sg, i) {
+		if (length >= bytesused)
+			break;
+		length += sg->length;
+		nents++;
+	}
+	return nents;
+}
+
+/**
+ * vb2_dma_contig_sync_dmabuf_for_device() - hand the payload of an imported
+ *	dma-buf plane over to a device that does not snoop the CPU caches
+ * @vb:		buffer queued with VB2_MEMORY_DMABUF
+ * @plane_no:	plane index
+ */
+void vb2_dma_contig_sync_dmabuf_for_device(struct vb2_buffer *vb,
+					   unsigned int plane_no)
+{
+	struct vb2_dc_buf *buf = vb->planes[plane_no].mem_priv;
+
+	if (WARN_ON(!buf->db_attach || !buf->dma_sgt))
+		return;
+
+	dma_sync_sg_for_device(buf->dev, buf->dma_sgt->sgl,
+			       vb2_dc_payload_nents(buf, vb->planes[plane_no].bytesused),
+			       buf->dma_dir);
+}
+EXPORT_SYMBOL_GPL(vb2_dma_contig_sync_dmabuf_for_device);
+
+/**
+ * vb2_dma_contig_sync_dmabuf_for_cpu() - hand the payload of an imported
+ *	dma-buf plane, written by a device that does not snoop the CPU caches,
+ *	back to the CPU
+ * @vb:		buffer queued with VB2_MEMORY_DMABUF
+ * @plane_no:	plane index
+ */
+void vb2_dma_contig_sync_dmabuf_for_cpu(struct vb2_buffer *vb,
+					unsigned int plane_no)
+{
+	struct vb2_dc_buf *buf = vb->planes[plane_no].mem_priv;
+
+	if (WARN_ON(!buf->db_attach || !buf->dma_sgt))
+		return;
+
+	dma_sync_sg_for_cpu(buf->dev, buf->dma_sgt->sgl,
+			    vb2_dc_payload_nents(buf, vb->planes[plane_no].bytesused),
+			    buf->dma_dir);
+}
+EXPORT_SYMBOL_GPL(vb2_dma_contig_sync_dmabuf_for_cpu);
+
 MODULE_DESCRIPTION("DMA-contig memory handling routines for videobuf2");
 MODULE_AUTHOR("Pawel Osciak <pawel@osciak.com>");
 MODULE_LICENSE("GPL");
