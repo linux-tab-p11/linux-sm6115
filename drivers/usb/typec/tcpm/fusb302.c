@@ -90,10 +90,6 @@ struct fusb302_chip {
 
 	struct workqueue_struct *wq;
 	struct delayed_work bc_lvl_handler;
-	/* Toggling restarted later after a cable with nothing behind it */
-	struct delayed_work toggling_work;
-	enum toggling_mode toggling_restart_mode;
-	unsigned int toggling_backoff_ms;
 
 	/* lock for sharing chip states */
 	struct mutex lock;
@@ -945,9 +941,7 @@ static int tcpm_start_toggling(struct tcpc_dev *dev,
 		break;
 	}
 
-	cancel_delayed_work(&chip->toggling_work);
 	mutex_lock(&chip->lock);
-	chip->toggling_restart_mode = TOGGLING_MODE_OFF;
 	ret = fusb302_set_src_current(chip, cc_src_current[cc]);
 	if (ret < 0) {
 		fusb302_log(chip, "unable to set src current %s, ret=%d",
@@ -1222,7 +1216,6 @@ static int fusb302_handle_togdone_snk(struct fusb302_chip *chip,
 		ret = fusb302_set_toggling(chip, chip->toggling_mode);
 		return ret;
 	}
-	chip->toggling_backoff_ms = 0;
 	/* update tcpm with the new cc value */
 	cc1 = (cc_polarity == TYPEC_POLARITY_CC1) ?
 	      cc_status_active : TYPEC_CC_OPEN;
@@ -1311,43 +1304,6 @@ static int fusb302_get_src_cc_status(struct fusb302_chip *chip,
 	return 0;
 }
 
-#define FUSB302_TOGGLING_BACKOFF_MIN_MS	200
-#define FUSB302_TOGGLING_BACKOFF_MAX_MS	2000
-
-static void fusb302_toggling_work(struct work_struct *work)
-{
-	struct fusb302_chip *chip = container_of(work, struct fusb302_chip,
-						 toggling_work.work);
-	int ret;
-
-	unsigned long flags;
-	bool suspended;
-
-	/* The bus may be suspended already: then restart at resume */
-	spin_lock_irqsave(&chip->irq_lock, flags);
-	suspended = chip->irq_suspended;
-	spin_unlock_irqrestore(&chip->irq_lock, flags);
-	if (suspended)
-		return;
-
-	mutex_lock(&chip->lock);
-	/* Restart only if nothing changed the toggling mode meanwhile */
-	if (chip->toggling_mode == TOGGLING_MODE_OFF &&
-	    chip->toggling_restart_mode != TOGGLING_MODE_OFF) {
-		ret = fusb302_set_toggling(chip, chip->toggling_restart_mode);
-		if (ret < 0) {
-			/* Try again: with toggling off nothing is ever detected */
-			fusb302_log(chip, "cannot restart toggling, ret=%d, retrying", ret);
-			mod_delayed_work(chip->wq, &chip->toggling_work,
-					 msecs_to_jiffies(FUSB302_TOGGLING_BACKOFF_MIN_MS));
-			mutex_unlock(&chip->lock);
-			return;
-		}
-	}
-	chip->toggling_restart_mode = TOGGLING_MODE_OFF;
-	mutex_unlock(&chip->lock);
-}
-
 static int fusb302_handle_togdone_src(struct fusb302_chip *chip,
 				      u8 togdone_result)
 {
@@ -1395,35 +1351,12 @@ static int fusb302_handle_togdone_src(struct fusb302_chip *chip,
 	} else if (cc2 == TYPEC_CC_RD &&
 		    (cc1 == TYPEC_CC_OPEN || cc1 == TYPEC_CC_RA)) {
 		cc_polarity = TYPEC_POLARITY_CC2;
-	} else if ((cc1 == TYPEC_CC_RA && cc2 == TYPEC_CC_OPEN) ||
-		   (cc1 == TYPEC_CC_OPEN && cc2 == TYPEC_CC_RA)) {
-		/*
-		 * Only Ra: a cable with an e-marker and nothing at its other
-		 * end. Toggling stops on it again within tens of ms, an
-		 * interrupt and a dozen I2C transfers each time, for as long
-		 * as the cable stays plugged: wait before restarting, longer
-		 * and longer, up to FUSB302_TOGGLING_BACKOFF_MAX_MS.
-		 */
-		chip->toggling_backoff_ms = chip->toggling_backoff_ms ?
-			min(chip->toggling_backoff_ms * 2,
-			    FUSB302_TOGGLING_BACKOFF_MAX_MS) :
-			FUSB302_TOGGLING_BACKOFF_MIN_MS;
-		chip->toggling_restart_mode = toggling_mode;
-		fusb302_log(chip, "only Ra on cc1=%s, cc2=%s, restarting toggling in %u ms",
-			    typec_cc_status_name[cc1],
-			    typec_cc_status_name[cc2],
-			    chip->toggling_backoff_ms);
-		mod_delayed_work(chip->wq, &chip->toggling_work,
-				 msecs_to_jiffies(chip->toggling_backoff_ms));
-		return 0;
 	} else {
 		fusb302_log(chip, "unexpected CC status cc1=%s, cc2=%s, restarting toggling",
 			    typec_cc_status_name[cc1],
 			    typec_cc_status_name[cc2]);
 		return fusb302_set_toggling(chip, toggling_mode);
 	}
-	/* Something is attached: no backoff for the next cable */
-	chip->toggling_backoff_ms = 0;
 	/* set polarity and pull_up, pull_down */
 	ret = fusb302_set_cc_polarity_and_pull(chip, cc_polarity, true, false);
 	if (ret < 0) {
@@ -1799,7 +1732,6 @@ static int fusb302_probe(struct i2c_client *client)
 	spin_lock_init(&chip->irq_lock);
 	INIT_WORK(&chip->irq_work, fusb302_irq_work);
 	INIT_DELAYED_WORK(&chip->bc_lvl_handler, fusb302_bc_lvl_handler_work);
-	INIT_DELAYED_WORK(&chip->toggling_work, fusb302_toggling_work);
 	init_tcpc_dev(&chip->tcpc_dev);
 	fusb302_debugfs_init(chip);
 
@@ -1866,7 +1798,6 @@ static void fusb302_remove(struct i2c_client *client)
 	free_irq(chip->gpio_int_n_irq, chip);
 	cancel_work_sync(&chip->irq_work);
 	cancel_delayed_work_sync(&chip->bc_lvl_handler);
-	cancel_delayed_work_sync(&chip->toggling_work);
 	tcpm_unregister_port(chip->tcpm_port);
 	fwnode_handle_put(chip->tcpc_dev.fwnode);
 	destroy_workqueue(chip->wq);
@@ -1899,10 +1830,6 @@ static int fusb302_pm_resume(struct device *dev)
 	}
 	chip->irq_suspended = false;
 	spin_unlock_irqrestore(&chip->irq_lock, flags);
-
-	/* A toggling restart that came during the suspend */
-	if (chip->toggling_restart_mode != TOGGLING_MODE_OFF)
-		mod_delayed_work(chip->wq, &chip->toggling_work, 0);
 
 	return 0;
 }
