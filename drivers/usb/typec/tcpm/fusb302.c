@@ -1494,10 +1494,19 @@ static int fusb302_pd_read_message(struct fusb302_chip *chip,
 	return ret;
 }
 
+#define FUSB302_ACTIVITY_TIMEOUT_MS	5000
+
 static irqreturn_t fusb302_irq_intn(int irq, void *dev_id)
 {
 	struct fusb302_chip *chip = dev_id;
 	unsigned long flags;
+
+	/*
+	 * Keep the system up while tcpm acts on what changed: an attach goes
+	 * through debouncing, Power Delivery and role and mux changes over the
+	 * next second or so, and must not run into a system suspend
+	 */
+	pm_wakeup_event(chip->dev, FUSB302_ACTIVITY_TIMEOUT_MS);
 
 	/* Disable our level triggered IRQ until our irq_work has cleared it */
 	disable_irq_nosync(chip->gpio_int_n_irq);
@@ -1777,6 +1786,10 @@ static int fusb302_probe(struct i2c_client *client)
 	}
 
 	ret = devm_drm_dp_hpd_bridge_add(chip->dev, bridge_dev);
+	if (ret)
+		goto tcpm_unregister_port;
+
+	ret = devm_device_init_wakeup(dev);
 	if (ret)
 		goto tcpm_unregister_port;
 
