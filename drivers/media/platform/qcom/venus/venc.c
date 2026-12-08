@@ -1360,11 +1360,19 @@ static void venc_vb2_buf_queue(struct vb2_buffer *vb)
 	mutex_unlock(&inst->lock);
 }
 
+static void venc_buf_finish(struct vb2_buffer *vb)
+{
+	/* Venus writes the bitstream without snooping the CPU caches */
+	if (!V4L2_TYPE_IS_OUTPUT(vb->type) && vb->memory == VB2_MEMORY_DMABUF)
+		vb2_dma_contig_sync_dmabuf_for_cpu(vb, 0);
+}
+
 static const struct vb2_ops venc_vb2_ops = {
 	.queue_setup = venc_queue_setup,
 	.buf_init = venc_buf_init,
 	.buf_cleanup = venc_buf_cleanup,
 	.buf_prepare = venus_helper_vb2_buf_prepare,
+	.buf_finish = venc_buf_finish,
 	.start_streaming = venc_start_streaming,
 	.stop_streaming = venus_helper_vb2_stop_streaming,
 	.buf_queue = venc_vb2_buf_queue,
