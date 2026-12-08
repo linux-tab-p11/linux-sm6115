@@ -6,6 +6,7 @@
  */
 
 #include <drm/bridge/aux-bridge.h>
+#include <linux/bitfield.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
@@ -419,6 +420,18 @@ static int tcpm_init(struct tcpc_dev *dev)
 	if (ret < 0)
 		return ret;
 	fusb302_log(chip, "fusb302 device ID: 0x%02x", data);
+
+	/*
+	 * From the FUSB302B on, toggling as a source can stop on Rd only. A
+	 * cable with an e-marker (Ra) and nothing at its other end would
+	 * otherwise stop it within tens of ms, over and over, each time with
+	 * an interrupt that wakes the system up, for as long as the cable
+	 * stays plugged. Only audio accessories (Ra on both CC) go undetected,
+	 * and this driver does not support them anyway.
+	 */
+	if (FIELD_GET(FUSB_REG_DEVICE_ID_VERSION_MASK, data) >= FUSB_REG_DEVICE_ID_VERSION_B)
+		ret = fusb302_i2c_set_bits(chip, FUSB_REG_CONTROL2,
+					   FUSB_REG_CONTROL2_TOG_RD_ONLY);
 
 	return ret;
 }
