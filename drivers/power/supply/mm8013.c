@@ -4,6 +4,7 @@
  * Copyright (c) 2023, Linaro Limited
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/i2c.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -42,6 +43,10 @@
 struct mm8013_chip {
 	struct i2c_client *client;
 	struct regmap *regmap;
+	struct power_supply *psy;
+	struct work_struct resume_work;
+	/* State of charge userspace was last told about */
+	u32 notified_soc;
 };
 
 static int mm8013_checkdevice(struct mm8013_chip *chip)
@@ -251,6 +256,26 @@ static const struct regmap_config mm8013_regmap_config = {
 	.val_format_endian = REGMAP_ENDIAN_LITTLE,
 };
 
+/*
+ * Userspace (Android's healthd) polls the battery only on a timer that stops
+ * while the system is suspended, so a battery discharging across a night of
+ * short wakeups would never be read again: report each state-of-charge step
+ * at the first wakeup after it
+ */
+static void mm8013_resume_work(struct work_struct *work)
+{
+	struct mm8013_chip *chip = container_of(work, struct mm8013_chip, resume_work);
+	u32 soc;
+
+	if (regmap_read(chip->regmap, REG_STATE_OF_CHARGE, &soc) < 0)
+		return;
+
+	if (soc != chip->notified_soc) {
+		chip->notified_soc = soc;
+		power_supply_changed(chip->psy);
+	}
+}
+
 static int mm8013_probe(struct i2c_client *client)
 {
 	struct power_supply_config psy_cfg = {};
@@ -286,8 +311,30 @@ static int mm8013_probe(struct i2c_client *client)
 	if (IS_ERR(psy))
 		return PTR_ERR(psy);
 
+	chip->psy = psy;
+	ret = regmap_read(chip->regmap, REG_STATE_OF_CHARGE, &chip->notified_soc);
+	if (ret < 0)
+		return ret;
+
+	ret = devm_work_autocancel(dev, &chip->resume_work, mm8013_resume_work);
+	if (ret)
+		return ret;
+
+	i2c_set_clientdata(client, chip);
+
 	return 0;
 }
+
+static int mm8013_resume(struct device *dev)
+{
+	struct mm8013_chip *chip = dev_get_drvdata(dev);
+
+	queue_work(system_freezable_wq, &chip->resume_work);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mm8013_pm_ops, NULL, mm8013_resume);
 
 static const struct i2c_device_id mm8013_id_table[] = {
 	{ .name = "mm8013" },
@@ -307,6 +354,7 @@ static struct i2c_driver mm8013_i2c_driver = {
 	.driver = {
 		.name = "mm8013",
 		.of_match_table = mm8013_match_table,
+		.pm = pm_sleep_ptr(&mm8013_pm_ops),
 	},
 };
 module_i2c_driver(mm8013_i2c_driver);
