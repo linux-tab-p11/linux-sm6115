@@ -87,6 +87,13 @@ enum geni_i2c_err_code {
 /* 300ms floor: budget for clock stretching; slave may hold SCL low indefinitely */
 #define I2C_TIMEOUT_MIN_USEC		300000
 
+/*
+ * The GSI can stall a GPI transfer, which only a channel reset recovers, and
+ * on SM6115 the first transfer after the reset often stalls again: a lower
+ * floor keeps each stall from silencing the bus for long.
+ */
+#define I2C_GPI_TIMEOUT_MIN_USEC	50000
+
 #define GENI_SE_CLK_32MHZ	(32 * HZ_PER_MHZ)
 #define GENI_SE_CLK_19P2MHZ	19200000UL
 
@@ -999,7 +1006,7 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 			dma_async_issue_pending(gi2c->tx_c);
 			i2c_update_timeout(&gi2c->adap, gi2c->clk_freq_out, msgs[i].len,
 					   I2C_TIMEOUT_SAFETY_COEFFICIENT,
-					   I2C_TIMEOUT_MIN_USEC);
+					   I2C_GPI_TIMEOUT_MIN_USEC);
 			time_left = wait_for_completion_timeout(&gi2c->done, gi2c->adap.timeout);
 			if (!time_left) {
 				dev_err(gi2c->se.dev, "%s:I2C timeout\n", __func__);
