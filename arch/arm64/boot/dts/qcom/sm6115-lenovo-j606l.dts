@@ -74,6 +74,22 @@
 		enable-active-high;
 	};
 
+	/*
+	 * Reset of the keyboard cover MCU, which bridges the keyboard (i2c1) and
+	 * the touchpad (i2c0): high runs it. The MCU keeps its state across a
+	 * warm reboot, and after one it may not answer or not see the cover.
+	 * As a supply shared by both HID devices it is driven low (reset) when
+	 * this regulator probes, and released before either of them probes.
+	 */
+	pogo_mcu: regulator-pogo-mcu {
+		compatible = "regulator-fixed";
+		regulator-name = "pogo_mcu";
+		gpio = <&tlmm 48 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/* Until the MCU answers and has found the cover */
+		startup-delay-us = <200000>;
+	};
+
 	wcd937x: audio-codec {
 		compatible = "qcom,wcd9370-codec";
 
@@ -1018,6 +1034,7 @@
 		reg = <0x60>;
 		hid-descr-addr = <0x1>;
 		post-power-on-delay-ms = <100>;
+		vdd-supply = <&pogo_mcu>;
 		interrupts-extended = <&tlmm 93 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&pogo_tp_int>;
 		pinctrl-names = "default";
@@ -1100,6 +1117,7 @@
 		reg = <0x61>;
 		hid-descr-addr = <0x1>;
 		post-power-on-delay-ms = <100>;
+		vdd-supply = <&pogo_mcu>;
 		interrupts-extended = <&tlmm 96 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&pogo_kbd_int>;
 		pinctrl-names = "default";
@@ -1196,13 +1214,6 @@
 	};
 
 	/* What the vendor dock driver sets at probe, until it is ported */
-	pogo-mcu-reset-hog {
-		gpio-hog;
-		gpios = <48 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "pogo-mcu-reset";
-	};
-
 	pogo-mcu-switch-hog {
 		gpio-hog;
 		gpios = <41 GPIO_ACTIVE_HIGH>;
